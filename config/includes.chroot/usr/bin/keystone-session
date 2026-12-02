@@ -10,12 +10,11 @@ setxkbmap gb 2>/dev/null || true
 WM=$!
 sleep 0.4
 
-# Effects engine: try hardware/GL first, fall back to the simple renderer.
-picom -b --config /etc/xdg/picom.conf 2>/tmp/picom.log
-sleep 1
-if ! pgrep -x picom >/dev/null; then
-  picom -b --config /etc/xdg/picom.conf --backend xrender 2>>/tmp/picom.log
-  sleep 0.5
+# Effects engine (shadows, rounded corners, fades). Skip it with the boot
+# option "noeffects" or by creating ~/.config/keystone/noeffects
+if ! grep -qw noeffects /proc/cmdline && [ ! -e "$HOME/.config/keystone/noeffects" ]; then
+  picom -b --config /etc/xdg/picom.conf 2>/tmp/picom.log
+  sleep 1
 fi
 
 /usr/bin/keystone-desktop &
