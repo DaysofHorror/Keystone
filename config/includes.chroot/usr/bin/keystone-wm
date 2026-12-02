@@ -21,19 +21,19 @@ import time
 from Xlib import X, XK, Xatom, Xutil, display, error
 from Xlib.protocol import event as xevent
 
-BORDER = 5
-TITLE = 28
-BTN = 14          # button circle diameter
+BORDER = 4
+TITLE = 32
+BTN = 13          # button circle diameter
 BTN_GAP = 22      # spacing between buttons
 MIN_W, MIN_H = 120, 60
 DOUBLE_CLICK = 0.4
 
 # Theme (hex)
 COL = {
-    "title_active": "#232733",
-    "title_inactive": "#1a1d25",
-    "border_active": "#2d3240",
-    "border_inactive": "#1a1d25",
+    "title_active": "#1d2029",
+    "title_inactive": "#16181f",
+    "border_active": "#1d2029",
+    "border_inactive": "#16181f",
     "accent": "#f2a541",
     "text_active": "#e8e6e3",
     "text_inactive": "#7d828e",

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Keystone Launcher - the Apps menu (Super key or the Apps button).
+"""Keystone Apps menu - a glass panel in the middle of the screen.
 
-Type to search, Enter to open the first match, Esc to close.
-Pressing Super again (or clicking elsewhere) closes it.
+Categories down the left, apps on the right, search across the top.
+Type to search, Enter opens the first match, Esc or Super closes it.
 """
-import getpass
-import subprocess
+import os
+import pwd
 import sys
 
 import gi
@@ -15,39 +15,76 @@ from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
 sys.path.insert(0, "/usr/lib/keystone")
 import brand  # noqa: E402
+from ui import POWER_ACTIONS, make_translucent, monitor_geometry, spawn, use_css  # noqa: E402
 
-WIDTH, HEIGHT = 560, 600
-PANEL = 42
+WIDTH, HEIGHT = 860, 560
+
+CATEGORIES = [  # (label, freedesktop main categories, icon)
+    ("All apps", None, "view-app-grid-symbolic"),
+    ("Internet", {"Network", "WebBrowser"}, "web-browser-symbolic"),
+    ("Office", {"Office", "TextEditor"}, "x-office-document-symbolic"),
+    ("Graphics", {"Graphics"}, "applications-graphics-symbolic"),
+    ("Sound & Video", {"AudioVideo", "Audio", "Video"}, "applications-multimedia-symbolic"),
+    ("Games", {"Game"}, "applications-games-symbolic"),
+    ("Development", {"Development"}, "applications-engineering-symbolic"),
+    ("Education", {"Education", "Science"}, "applications-science-symbolic"),
+    ("Accessories", {"Utility"}, "applications-utilities-symbolic"),
+    ("System", {"System", "Settings", "TerminalEmulator"}, "applications-system-symbolic"),
+]
 
 CSS = b"""
-#launcher { background-color: #15171e; border: 1px solid #2d3240; }
-#launcher .title { font-size: 15pt; font-weight: bold; color: #e8e6e3; }
-#launcher .subtitle { color: #8f949e; }
-#launcher entry {
-  background-color: #1f222b; color: #e8e6e3; border: 1px solid #2d3240;
-  border-radius: 8px; padding: 8px 10px; font-size: 12pt; box-shadow: none;
+window#launcher { background-color: transparent; }
+#panel {
+  background-color: rgba(16, 18, 26, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 18px;
 }
-#launcher entry:focus { border-color: #f2a541; }
-#launcher flowboxchild { border-radius: 10px; padding: 6px; }
-#launcher flowboxchild:hover { background-color: #232733; }
-#launcher flowboxchild:selected, #launcher flowboxchild:focus {
-  background-color: #2d3240; outline: none;
+window#launcher.solid #panel { background-color: #15171e; border-radius: 0; }
+#panel label { color: #f0f0f0; font-family: Inter, DejaVu Sans; }
+#panel .hello { font-size: 15pt; font-weight: 300; }
+#panel .dim { color: rgba(255,255,255,0.55); }
+#panel entry {
+  background-color: rgba(255,255,255,0.07); color: #f0f0f0;
+  border: 1px solid rgba(255,255,255,0.10); border-radius: 10px;
+  padding: 8px 12px; font-size: 11.5pt; box-shadow: none;
+  caret-color: #f2a541;
 }
-#launcher flowboxchild label { color: #e8e6e3; }
-#launcher .power button {
-  background-image: none; background-color: #1f222b; border: none;
-  color: #e8e6e3; border-radius: 8px; padding: 6px 12px; box-shadow: none;
+#panel entry:focus { border-color: rgba(242,165,65,0.8); }
+#panel list { background-color: transparent; }
+#panel list row { border-radius: 9px; padding: 7px 10px; margin: 1px 0; }
+#panel list row:hover { background-color: rgba(255,255,255,0.07); }
+#panel list row:selected { background-color: rgba(242,165,65,0.20); }
+#panel list row image { color: rgba(255,255,255,0.8); }
+#panel flowbox { background-color: transparent; }
+#panel flowboxchild { border-radius: 12px; padding: 10px 4px; }
+#panel flowboxchild:hover { background-color: rgba(255,255,255,0.08); }
+#panel flowboxchild:selected, #panel flowboxchild:focus {
+  background-color: rgba(255,255,255,0.12); outline: none;
 }
-#launcher .power button:hover { background-color: #2d3240; }
+#panel scrolledwindow, #panel viewport { background-color: transparent; }
+#panel .power button {
+  background-image: none; background-color: rgba(255,255,255,0.07); border: none;
+  color: #f0f0f0; border-radius: 9px; padding: 5px 12px; box-shadow: none;
+  text-shadow: none;
+}
+#panel .power button:hover { background-color: rgba(255,255,255,0.15); }
+#panel separator { background-color: rgba(255,255,255,0.08); }
 """
 
 
-def spawn(cmd):
+def first_name():
     try:
-        subprocess.Popen(cmd, start_new_session=True,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError:
+        gecos = pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].strip()
+        if gecos:
+            return gecos.split()[0]
+    except KeyError:
         pass
+    return os.environ.get("USER", "there").capitalize()
+
+
+def app_categories(app):
+    cats = app.get_categories() if hasattr(app, "get_categories") else None
+    return set(filter(None, (cats or "").split(";")))
 
 
 class Launcher(Gtk.Application):
@@ -55,14 +92,16 @@ class Launcher(Gtk.Application):
         super().__init__(application_id="uk.bedroomcode.keystone.launcher",
                          flags=Gio.ApplicationFlags.FLAGS_NONE)
         self.win = None
+        self.category = None
+        self.had_focus = False
 
     def do_activate(self):
         if self.win is not None:
-            # second press of Super / Apps button: close
-            self.quit()
+            self.quit()  # Super / Apps pressed again
             return
         self.build()
 
+    # ------------------------------------------------------------------ UI
     def build(self):
         win = Gtk.ApplicationWindow(application=self, title="Apps")
         self.win = win
@@ -72,118 +111,147 @@ class Launcher(Gtk.Application):
         win.set_skip_pager_hint(True)
         win.set_keep_above(True)
         win.set_default_size(WIDTH, HEIGHT)
+        win.set_resizable(False)
+        if not make_translucent(win):
+            win.get_style_context().add_class("solid")
+        g = monitor_geometry()
+        win.move(g.x + (g.width - WIDTH) // 2, g.y + (g.height - HEIGHT) // 2 - 20)
+        use_css(CSS)
 
-        disp = Gdk.Display.get_default()
-        mon = disp.get_primary_monitor() or disp.get_monitor(0)
-        g = mon.get_geometry()
-        win.move(g.x + 8, g.y + g.height - PANEL - HEIGHT - 8)
-
-        provider = Gtk.CssProvider()
-        provider.load_from_data(CSS)
-        Gtk.StyleContext.add_provider_for_screen(
-            Gdk.Screen.get_default(), provider,
-            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-
-        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        panel.set_name("panel")
         for side in ("top", "bottom", "start", "end"):
-            getattr(outer, f"set_margin_{side}")(16)
-        win.add(outer)
+            getattr(panel, f"set_margin_{side}")(0)
+        win.add(panel)
+        inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(inner, f"set_margin_{side}")(20)
+        panel.pack_start(inner, True, True, 0)
 
-        # Header: arch + name
-        header = Gtk.Box(spacing=12)
+        # header: arch + greeting + search
+        header = Gtk.Box(spacing=14)
         arch = Gtk.DrawingArea()
-        arch.set_size_request(44, 28)
+        arch.set_size_request(46, 30)
         arch.connect("draw", lambda w, cr: brand.draw_arch(
             cr, w.get_allocated_width() / 2, w.get_allocated_height() - 1,
             min(w.get_allocated_width() / 2.2, w.get_allocated_height() / 1.1)))
         header.pack_start(arch, False, False, 0)
-        names = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        t = Gtk.Label(label="Keystone", xalign=0)
-        t.get_style_context().add_class("title")
-        s = Gtk.Label(label=f"Hello, {getpass.getuser()}", xalign=0)
-        s.get_style_context().add_class("subtitle")
-        names.pack_start(t, False, False, 0)
-        names.pack_start(s, False, False, 0)
-        header.pack_start(names, False, False, 0)
-        outer.pack_start(header, False, False, 0)
-
+        hello = Gtk.Label(label=f"Hello, {first_name()}", xalign=0)
+        hello.get_style_context().add_class("hello")
+        header.pack_start(hello, False, False, 0)
         self.search = Gtk.SearchEntry()
         self.search.set_placeholder_text("Search apps")
+        self.search.set_size_request(320, -1)
         self.search.connect("search-changed", self.on_search)
         self.search.connect("activate", self.on_enter)
-        outer.pack_start(self.search, False, False, 0)
+        header.pack_end(self.search, False, False, 0)
+        inner.pack_start(header, False, False, 0)
 
+        body = Gtk.Box(spacing=14)
+        inner.pack_start(body, True, True, 0)
+
+        # load apps
+        theme = Gtk.IconTheme.get_default()
+        self.apps = [a for a in Gio.AppInfo.get_all() if a.should_show()]
+        self.apps.sort(key=lambda a: a.get_display_name().lower())
+
+        # categories
+        self.cats = Gtk.ListBox()
+        self.cats.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        self.cats.set_size_request(190, -1)
+        for label, keys, icon in CATEGORIES:
+            if keys and not any(app_categories(a) & keys for a in self.apps):
+                continue
+            row = Gtk.ListBoxRow()
+            row.keys = keys
+            rb = Gtk.Box(spacing=10)
+            img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU)
+            rb.pack_start(img, False, False, 0)
+            rb.pack_start(Gtk.Label(label=label, xalign=0), True, True, 0)
+            row.add(rb)
+            self.cats.add(row)
+        self.cats.connect("row-selected", self.on_category)
+        body.pack_start(self.cats, False, False, 0)
+        body.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL), False, False, 0)
+
+        # app grid
         self.flow = Gtk.FlowBox()
         self.flow.set_valign(Gtk.Align.START)
-        self.flow.set_max_children_per_line(4)
-        self.flow.set_min_children_per_line(4)
+        self.flow.set_max_children_per_line(5)
+        self.flow.set_min_children_per_line(5)
         self.flow.set_homogeneous(True)
+        self.flow.set_row_spacing(4)
+        self.flow.set_column_spacing(4)
         self.flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
         self.flow.set_activate_on_single_click(True)
         self.flow.set_filter_func(self.filter)
-        self.flow.connect("child-activated", self.on_child)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.add(self.flow)
-        outer.pack_start(scroll, True, True, 0)
-
-        theme = Gtk.IconTheme.get_default()
-        apps = [a for a in Gio.AppInfo.get_all() if a.should_show()]
-        apps.sort(key=lambda a: a.get_display_name().lower())
-        for app in apps:
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.flow.connect("child-activated", lambda f, c: self.launch(c.app))
+        for app in self.apps:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             icon = app.get_icon()
-            if icon is not None and theme.lookup_by_gicon(icon, 48, 0) is not None:
+            if icon is not None and theme.lookup_by_gicon(icon, 56, 0) is not None:
                 img = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.DIALOG)
             else:
-                img = Gtk.Image.new_from_icon_name("application-x-executable-symbolic",
+                img = Gtk.Image.new_from_icon_name("application-x-executable",
                                                    Gtk.IconSize.DIALOG)
-            img.set_pixel_size(48)
+            img.set_pixel_size(56)
             box.pack_start(img, False, False, 0)
             lbl = Gtk.Label(label=app.get_display_name())
             lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            lbl.set_max_width_chars(12)
-            lbl.set_justify(Gtk.Justification.CENTER)
+            lbl.set_max_width_chars(13)
             box.pack_start(lbl, False, False, 0)
             child = Gtk.FlowBoxChild()
             child.add(box)
             child.app = app
             child.set_tooltip_text(app.get_description() or app.get_display_name())
             self.flow.add(child)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(self.flow)
+        body.pack_start(scroll, True, True, 0)
 
-        power = Gtk.Box(spacing=8)
-        power.get_style_context().add_class("power")
-        for label, cmd in (("Restart desktop", ["pkill", "-f", "keystone-wm"]),
-                           ("Restart", ["systemctl", "reboot"]),
-                           ("Shut down", ["systemctl", "poweroff"])):
+        # footer
+        footer = Gtk.Box(spacing=8)
+        footer.get_style_context().add_class("power")
+        tip = Gtk.Label(label="Super opens this menu  ·  Ctrl+Alt+T terminal", xalign=0)
+        tip.get_style_context().add_class("dim")
+        footer.pack_start(tip, True, True, 0)
+        for label, cmd in reversed(POWER_ACTIONS):
             b = Gtk.Button(label=label)
             b.connect("clicked", lambda _b, c=cmd: (spawn(c), self.quit()))
-            power.pack_end(b, False, False, 0)
-        outer.pack_end(power, False, False, 0)
+            footer.pack_end(b, False, False, 0)
+        inner.pack_end(footer, False, False, 0)
 
         win.connect("key-press-event", self.on_key)
+        win.connect("focus-in-event", self.on_focus_in)
         win.connect("focus-out-event", self.on_focus_out)
         win.show_all()
+        self.cats.select_row(self.cats.get_row_at_index(0))
         self.search.grab_focus()
-        self.had_focus = False
-        win.connect("focus-in-event", self.on_focus_in)
 
-    # ---- behaviour
+    # ------------------------------------------------------------ behaviour
     def filter(self, child):
-        q = self.search.get_text().strip().lower()
-        if not q:
-            return True
         app = child.app
-        hay = " ".join(filter(None, [app.get_display_name(), app.get_description() or "",
-                                     app.get_executable() or ""])).lower()
-        return all(word in hay for word in q.split())
+        q = self.search.get_text().strip().lower()
+        if q:
+            hay = " ".join(filter(None, [app.get_display_name(),
+                                         app.get_description() or "",
+                                         app.get_executable() or ""])).lower()
+            return all(word in hay for word in q.split())
+        if self.category:
+            return bool(app_categories(app) & self.category)
+        return True
+
+    def on_category(self, lb, row):
+        self.category = row.keys if row is not None else None
+        self.flow.invalidate_filter()
 
     def on_search(self, *_):
         self.flow.invalidate_filter()
 
     def first_visible(self):
         for child in self.flow.get_children():
-            if child.get_child_visible() and self.filter(child):
+            if self.filter(child):
                 return child
         return None
 
@@ -191,9 +259,6 @@ class Launcher(Gtk.Application):
         child = self.first_visible()
         if child:
             self.launch(child.app)
-
-    def on_child(self, flow, child):
-        self.launch(child.app)
 
     def launch(self, app):
         try:

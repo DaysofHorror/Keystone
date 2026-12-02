@@ -4,19 +4,21 @@ Our own Linux operating system, for private use. Built on a Debian 13 (trixie)
 core, with its own desktop written from scratch: window manager, panel,
 launcher, desktop, terminal, boot splash and branding.
 
-## What's in 0.1
+## What's in Keystone
 
 | Part | What it is |
 | --- | --- |
 | **Keystone WM** (`keystone-wm`) | Our own X11 window manager: title bars, move/resize, min/max/close, snapping to the top to maximise, Alt+Tab, fullscreen video |
-| **Panel** (`keystone-panel`) | Taskbar: Apps button, open windows with icons, Wi-Fi, sound, clock, power menu |
-| **Launcher** (`keystone-launcher`) | Apps menu with search. Opens with the Super key |
-| **Desktop** (`keystone-desktop`) | Wallpaper drawn live with the Keystone arch, shortcuts, and 4 colour styles (right-click) |
+| **Desktop** (`keystone-desktop`) | Mountain-and-lake wallpapers drawn live (Alpine, Dusk, Ember, Forest), with a big clock, greeting and positive quote of the day. Right-click to change |
+| **Top bar** (`keystone-topbar`) | Apps, the current window, date and time, Wi-Fi, sound, power |
+| **Dock** (`keystone-dock`) | Floating glass dock with pinned apps, open apps and the Apps grid |
+| **Apps menu** (`keystone-launcher`) | Glass panel with categories and search. Opens with the Super key |
 | **Terminal** (`keystone-terminal`) | Our own terminal app |
 | **About** (`keystone-about`) | Version and system info |
+| **Effects** | picom: shadows, rounded corners, fades, frosted glass (`/etc/xdg/picom.conf`) |
 | **Boot splash** | Plymouth theme with a pulsing keystone |
 
-Starter apps until we build our own: Firefox ESR, PCManFM (files), Mousepad (text).
+Icons: Papirus. Font: Inter. Starter apps until we build our own: Firefox ESR, PCManFM (files), Mousepad (text).
 
 ## Keyboard shortcuts
 

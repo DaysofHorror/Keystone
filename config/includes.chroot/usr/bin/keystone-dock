@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Keystone Dock - floating glass dock along the bottom of the screen.
+
+Pinned apps, then any other open apps, then the Apps grid. A dot under an
+icon means it is open (amber = the window you're using). Click to open or
+switch to an app, click again to minimise it, middle-click for a new one.
+"""
+import os
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/keystone")
+from ui import make_translucent, monitor_geometry, spawn, use_css  # noqa: E402
+from xhelp import XState  # noqa: E402
+
+ICON = 44
+MARGIN = 10
+PINNED = [
+    "firefox-esr.desktop",
+    "pcmanfm.desktop",
+    "keystone-terminal.desktop",
+    "org.xfce.mousepad.desktop",
+    "keystone-wifi.desktop",
+    "keystone-about.desktop",
+]
+
+CSS = b"""
+window#dockwin { background-color: transparent; }
+window#dockwin.solid { background-color: #12141b; }
+#dock {
+  background-color: rgba(18, 20, 28, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  border-radius: 20px;
+  padding: 6px 8px 2px 8px;
+}
+window#dockwin.solid #dock { border-radius: 0; background-color: #12141b; }
+#dock button.item {
+  background-image: none; background-color: transparent; border: none;
+  box-shadow: none; padding: 4px 6px 0 6px; border-radius: 12px;
+  text-shadow: none; -gtk-icon-shadow: none;
+}
+#dock button.item:hover { background-color: rgba(255, 255, 255, 0.10); }
+#dock button.item image {
+  transition: -gtk-icon-transform 160ms ease-out;
+}
+#dock button.item:hover image {
+  -gtk-icon-transform: translateY(-3px) scale(1.12);
+}
+#dock separator { background-color: rgba(255, 255, 255, 0.16); min-width: 1px;
+  margin: 10px 6px 14px 6px; }
+"""
+
+
+def app_keys(app):
+    keys = set()
+    aid = (app.get_id() or "").lower()
+    if aid.endswith(".desktop"):
+        aid = aid[:-8]
+    if aid:
+        keys.add(aid)
+        keys.add(aid.split(".")[-1])
+    wmc = app.get_startup_wm_class() if hasattr(app, "get_startup_wm_class") else None
+    if wmc:
+        keys.add(wmc.lower())
+    exe = app.get_executable()
+    if exe:
+        keys.add(os.path.basename(exe).lower())
+    return keys
+
+
+class Dot(Gtk.DrawingArea):
+    def __init__(self):
+        super().__init__()
+        self.state = None  # None, "open", "active"
+        self.set_size_request(-1, 7)
+        self.connect("draw", self.on_draw)
+
+    def set_state(self, state):
+        if state != self.state:
+            self.state = state
+            self.queue_draw()
+
+    def on_draw(self, w, cr):
+        if not self.state:
+            return
+        a = w.get_allocation()
+        if self.state == "active":
+            cr.set_source_rgba(0.95, 0.65, 0.26, 1)
+            r = 2.6
+        else:
+            cr.set_source_rgba(1, 1, 1, 0.7)
+            r = 2.0
+        cr.arc(a.width / 2, a.height / 2, r, 0, 6.2832)
+        cr.fill()
+
+
+class Item(Gtk.Button):
+    def __init__(self, dock, app=None, wid=None, pixbuf=None, tooltip="", icon_name=None,
+                 action=None):
+        super().__init__()
+        self.dock, self.app, self.wid, self.action = dock, app, wid, action
+        self.get_style_context().add_class("item")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        if icon_name:
+            img = Gtk.Image.new_from_icon_name(icon_name, Gtk.IconSize.DIALOG)
+        elif app is not None and app.get_icon() is not None:
+            img = Gtk.Image.new_from_gicon(app.get_icon(), Gtk.IconSize.DIALOG)
+        elif pixbuf is not None:
+            img = Gtk.Image.new_from_pixbuf(pixbuf)
+        else:
+            img = Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
+        img.set_pixel_size(ICON - 10 if icon_name else ICON)
+        box.pack_start(img, False, False, 0)
+        self.dot = Dot()
+        box.pack_start(self.dot, False, False, 0)
+        self.add(box)
+        self.set_tooltip_text(tooltip or (app.get_display_name() if app else ""))
+        self.connect("button-release-event", self.on_click)
+
+    def windows(self, all_windows):
+        if self.wid is not None:
+            return [w for w in all_windows if w["id"] == self.wid]
+        keys = app_keys(self.app)
+        return [w for w in all_windows if any(c in keys for c in w["cls"])]
+
+    def on_click(self, btn, ev):
+        if self.action is not None:
+            if ev.button == 1:
+                self.action()
+            return True
+        wins = self.windows(self.dock.last_windows)
+        if ev.button == 2 and self.app is not None:
+            self.launch()
+            return True
+        if ev.button != 1:
+            return False
+        if not wins:
+            self.launch()
+            return True
+        active = [w for w in wins if w["active"] and not w["hidden"]]
+        if active:
+            for w in active:
+                self.dock.xs.minimise(w["id"])
+        else:
+            self.dock.xs.activate(wins[-1]["id"])
+        return True
+
+    def launch(self):
+        if self.app is None:
+            return
+        try:
+            self.app.launch([], None)
+        except GLib.Error:
+            pass
+
+
+class Dock(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Keystone Dock")
+        self.set_name("dockwin")
+        self.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        self.set_decorated(False)
+        self.set_accept_focus(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_resizable(False)
+        if not make_translucent(self):
+            self.get_style_context().add_class("solid")
+        self.xs = XState()
+        self.last_windows = []
+        self.extra_sig = None
+
+        self.box = Gtk.Box(spacing=2)
+        self.box.set_name("dock")
+        self.add(self.box)
+
+        self.pinned = []
+        for did in PINNED:
+            try:
+                app = Gio.DesktopAppInfo.new(did)
+            except TypeError:
+                app = None
+            if app is not None:
+                self.pinned.append(Item(self, app=app))
+        self.extras = []
+
+        use_css(CSS)
+        self.rebuild([])
+        Gdk.Screen.get_default().connect("size-changed", lambda *_: self.place())
+        self.connect("map-event", lambda *_: self.place())
+        self.connect("size-allocate", lambda *_: GLib.idle_add(self.place))
+        GLib.timeout_add(450, self.refresh)
+
+    def pinned_keys(self):
+        keys = set()
+        for item in self.pinned:
+            keys |= app_keys(item.app)
+        return keys
+
+    def rebuild(self, extra_windows):
+        for child in self.box.get_children():
+            self.box.remove(child)
+        for item in self.pinned:
+            self.box.pack_start(item, False, False, 0)
+        self.extras = []
+        if extra_windows:
+            self.box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL),
+                                False, False, 0)
+            for w in extra_windows:
+                app = None
+                for c in w["cls"]:
+                    try:
+                        app = Gio.DesktopAppInfo.new(c + ".desktop")
+                    except TypeError:
+                        app = None
+                    if app is not None:
+                        break
+                item = Item(self, app=app, wid=w["id"], pixbuf=self.xs.icon(w["id"], ICON),
+                            tooltip=w["title"])
+                self.extras.append(item)
+                self.box.pack_start(item, False, False, 0)
+        self.box.pack_start(Gtk.Separator(orientation=Gtk.Orientation.VERTICAL),
+                            False, False, 0)
+        grid = Item(self, tooltip="All apps", icon_name="view-app-grid-symbolic",
+                    action=lambda: spawn(["keystone-launcher"]))
+        self.box.pack_start(grid, False, False, 0)
+        self.box.show_all()
+        self.resize(1, 1)
+
+    def place(self):
+        g = monitor_geometry()
+        w, h = self.get_size()
+        x = g.x + (g.width - w) // 2
+        y = g.y + g.height - h - MARGIN
+        self.move(x, y)
+        win = self.get_window()
+        if win is not None:
+            self.xs.set_strut(win.get_xid(), bottom=h + MARGIN, x0=x, x1=x + w - 1)
+        return False
+
+    def refresh(self):
+        try:
+            wins = self.xs.windows()
+        except Exception:
+            return True
+        self.last_windows = wins
+        keys = self.pinned_keys()
+        extra = [w for w in wins if not any(c in keys for c in w["cls"])]
+        sig = tuple(w["id"] for w in extra)
+        if sig != self.extra_sig:
+            self.extra_sig = sig
+            self.xs.forget_icons({w["id"] for w in wins})
+            self.rebuild(extra)
+        for item in self.pinned + self.extras:
+            if item.action is not None:
+                continue
+            mine = item.windows(wins)
+            if any(w["active"] and not w["hidden"] for w in mine):
+                item.dot.set_state("active")
+            elif mine:
+                item.dot.set_state("open")
+            else:
+                item.dot.set_state(None)
+        return True
+
+
+def main():
+    win = Dock()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

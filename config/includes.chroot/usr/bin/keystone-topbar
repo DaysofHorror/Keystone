@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Keystone Top Bar - Apps and the current window on the left, the date and
+time in the middle, Wi-Fi, sound and power on the right."""
+import sys
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/keystone")
+import brand  # noqa: E402
+from ui import POWER_ACTIONS, make_translucent, monitor_geometry, spawn, use_css  # noqa: E402
+from xhelp import XState  # noqa: E402
+
+HEIGHT = 34
+
+CSS = b"""
+window#topbar { background-color: rgba(10, 12, 18, 0.55); }
+window#topbar.solid { background-color: #0c0e14; }
+#topbar label { color: #f2f2f2; font-family: Inter, DejaVu Sans; }
+#topbar .clock { font-weight: 600; font-size: 10.5pt; }
+#topbar .apptitle { color: rgba(255,255,255,0.75); font-weight: 600; }
+#topbar button {
+  background-image: none; background-color: transparent; border: none;
+  box-shadow: none; padding: 2px 10px; border-radius: 8px; min-height: 0;
+  color: #f2f2f2; text-shadow: none; -gtk-icon-shadow: none;
+}
+#topbar button:hover { background-color: rgba(255,255,255,0.12); }
+#topbar button image { color: #f2f2f2; }
+"""
+
+
+class Arch(Gtk.DrawingArea):
+    def __init__(self):
+        super().__init__()
+        self.set_size_request(22, 14)
+        self.connect("draw", self.on_draw)
+
+    def on_draw(self, w, cr):
+        a = w.get_allocation()
+        brand.draw_arch(cr, a.width / 2, a.height - 1, min(a.width / 2.2, a.height / 1.1))
+
+
+class TopBar(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Keystone Top Bar")
+        self.set_name("topbar")
+        self.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        self.set_decorated(False)
+        self.set_accept_focus(False)
+        self.set_skip_taskbar_hint(True)
+        if not make_translucent(self):
+            self.get_style_context().add_class("solid")
+        self.xs = XState()
+
+        bar = Gtk.Box()
+        bar.set_margin_start(6)
+        bar.set_margin_end(6)
+        self.add(bar)
+
+        left = Gtk.Box(spacing=6)
+        apps = Gtk.Button()
+        inner = Gtk.Box(spacing=8)
+        inner.pack_start(Arch(), False, False, 0)
+        inner.pack_start(Gtk.Label(label="Apps"), False, False, 0)
+        apps.add(inner)
+        apps.set_tooltip_text("Apps (Super key)")
+        apps.connect("clicked", lambda *_: spawn(["keystone-launcher"]))
+        left.pack_start(apps, False, False, 0)
+        self.app_title = Gtk.Label(xalign=0)
+        self.app_title.get_style_context().add_class("apptitle")
+        self.app_title.set_ellipsize(Pango.EllipsizeMode.END)
+        self.app_title.set_max_width_chars(48)
+        left.pack_start(self.app_title, False, False, 6)
+        bar.pack_start(left, False, False, 0)
+
+        self.clock = Gtk.Label()
+        self.clock.get_style_context().add_class("clock")
+        bar.set_center_widget(self.clock)
+
+        right = Gtk.Box(spacing=0)
+        for icon, tip, cmd in (
+                ("network-wireless-symbolic", "Wi-Fi & network", ["keystone-terminal", "-e", "nmtui"]),
+                ("audio-volume-high-symbolic", "Sound", ["pavucontrol"])):
+            b = Gtk.Button()
+            b.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU))
+            b.set_tooltip_text(tip)
+            b.connect("clicked", lambda _b, c=cmd: spawn(c))
+            right.pack_start(b, False, False, 0)
+        power = Gtk.Button()
+        power.add(Gtk.Image.new_from_icon_name("system-shutdown-symbolic", Gtk.IconSize.MENU))
+        power.set_tooltip_text("Power")
+        power.connect("clicked", self.on_power)
+        right.pack_start(power, False, False, 0)
+        bar.pack_end(right, False, False, 0)
+
+        use_css(CSS)
+        self.place()
+        Gdk.Screen.get_default().connect("size-changed", lambda *_: self.place())
+        self.connect("map-event", lambda *_: self.apply_strut())
+        self.tick()
+        GLib.timeout_add(1000, self.tick)
+        GLib.timeout_add(500, self.refresh_title)
+
+    def place(self):
+        g = monitor_geometry()
+        self.geom = g
+        self.set_size_request(g.width, HEIGHT)
+        self.resize(g.width, HEIGHT)
+        self.move(g.x, g.y)
+        self.apply_strut()
+
+    def apply_strut(self):
+        win = self.get_window()
+        if win is not None:
+            self.xs.set_strut(win.get_xid(), top=HEIGHT, x0=self.geom.x,
+                              x1=self.geom.x + self.geom.width - 1)
+
+    def tick(self):
+        t = time.localtime()
+        self.clock.set_text(time.strftime("%a ", t) + str(t.tm_mday)
+                            + time.strftime(" %b   %H:%M", t))
+        return True
+
+    def refresh_title(self):
+        try:
+            title = ""
+            for w in self.xs.windows():
+                if w["active"] and not w["hidden"]:
+                    title = w["title"]
+            if self.app_title.get_text() != title:
+                self.app_title.set_text(title)
+        except Exception:
+            pass
+        return True
+
+    def on_power(self, btn):
+        menu = Gtk.Menu()
+        for label, cmd in POWER_ACTIONS:
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda _i, c=cmd: spawn(c))
+            menu.append(item)
+        menu.show_all()
+        menu.popup_at_widget(btn, Gdk.Gravity.SOUTH_EAST, Gdk.Gravity.NORTH_EAST, None)
+
+
+def main():
+    win = TopBar()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Keystone desktop session: window manager, then desktop and panel.
+# Keystone desktop session: window manager, effects, then desktop, top bar and dock.
 export XDG_CURRENT_DESKTOP=Keystone
 export XDG_SESSION_DESKTOP=keystone
 
@@ -10,7 +10,16 @@ setxkbmap gb 2>/dev/null || true
 WM=$!
 sleep 0.4
 
+# Effects engine: try hardware/GL first, fall back to the simple renderer.
+picom -b --config /etc/xdg/picom.conf 2>/tmp/picom.log
+sleep 1
+if ! pgrep -x picom >/dev/null; then
+  picom -b --config /etc/xdg/picom.conf --backend xrender 2>>/tmp/picom.log
+  sleep 0.5
+fi
+
 /usr/bin/keystone-desktop &
-/usr/bin/keystone-panel &
+/usr/bin/keystone-topbar &
+/usr/bin/keystone-dock &
 
 wait $WM
