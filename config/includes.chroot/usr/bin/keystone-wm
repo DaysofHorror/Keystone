@@ -452,6 +452,15 @@ class WM:
 
         self.clients[win.id] = c
         self.frames[frame.id] = c
+        try:
+            self._finish_manage(c, win, frame, l, t, r, b, fx, fy, fw, fh)
+        except Exception as e:
+            log("manage:", e)
+            win.map()
+            frame.map()
+
+    def _finish_manage(self, c, win, frame, l, t, r, b, fx, fy, fw, fh):
+        A = self.A
         win.change_property(self.A["_NET_FRAME_EXTENTS"], Xatom.CARDINAL, 32,
                             [l, r, t, b])
         self.move_resize(c, fx, fy, fw, fh)
@@ -544,23 +553,25 @@ class WM:
                 gc.change(foreground=self.px[name if active else "btn_inactive"])
                 f.fill_arc(gc, cx, cy, BTN, BTN, 0, 360 * 64)
 
-            # title text
-            text = c.title.encode("latin-1", "replace").decode("latin-1")
-            text = "".join(ch if 32 <= ord(ch) < 127 or ord(ch) >= 160 else "?"
-                           for ch in text)
+            # title text (core X fonts take latin-1 bytes)
+            text = "".join(ch if 32 <= ord(ch) < 127 or 160 <= ord(ch) < 256 else "?"
+                           for ch in c.title)
+            data = text.encode("latin-1", "replace")
             max_w = w - 3 * BTN_GAP - 36
-            if self.font and text and \
-                    self.font.query_text_extents(text).overall_width > max_w:
-                while text and \
-                        self.font.query_text_extents(text + "...").overall_width > max_w:
-                    text = text[:-1]
-                text = text + "..." if text else ""
+
+            def width(b):
+                return self.font.query_text_extents(b).overall_width
+
+            if self.font and data and width(data) > max_w:
+                while data and width(data + b"...") > max_w:
+                    data = data[:-1]
+                data = data + b"..." if data else b""
             gc.change(foreground=self.px["text_active" if active else "text_inactive"])
             ty = (TITLE + self.font_ascent - self.font_descent) // 2 + 1
-            if text:
-                f.draw_text(gc, 14, ty, text)
-        except error.XError:
-            pass
+            if data:
+                f.draw_text(gc, 14, ty, data)
+        except Exception as e:  # never let drawing stop a window appearing
+            log("draw_frame:", e)
 
     def button_at(self, c, ex, ey):
         if not c.deco or ey >= TITLE:
