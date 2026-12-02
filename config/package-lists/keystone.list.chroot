@@ -2,6 +2,7 @@
 live-boot
 live-config
 live-config-systemd
+user-setup
 systemd-sysv
 libpam-systemd
 dbus
@@ -24,6 +25,8 @@ xserver-xorg
 xserver-xorg-video-all
 xserver-xorg-input-all
 xinit
+xauth
+libgl1-mesa-dri
 x11-xserver-utils
 xfonts-base
 
