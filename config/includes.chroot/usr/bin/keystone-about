@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""About Keystone - version and system information."""
+import os
+import platform
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/keystone")
+import brand  # noqa: E402
+
+CSS = b"""
+#about { background-color: #15171e; }
+#about .name { font-size: 20pt; font-weight: bold; color: #e8e6e3; letter-spacing: 6px; }
+#about .version { color: #f2a541; font-weight: bold; }
+#about .key { color: #8f949e; }
+#about .value { color: #e8e6e3; }
+#about .credit { color: #7d828e; font-size: 9pt; }
+"""
+
+
+def read(path, default=""):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return default
+
+
+def os_release():
+    info = {}
+    for line in read("/etc/os-release").splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            info[k] = v.strip('"')
+    return info
+
+
+def cpu_name():
+    for line in read("/proc/cpuinfo").splitlines():
+        if line.startswith("model name"):
+            return line.split(":", 1)[1].strip()
+    return platform.processor() or "Unknown"
+
+
+def memory():
+    for line in read("/proc/meminfo").splitlines():
+        if line.startswith("MemTotal"):
+            kb = int(line.split()[1])
+            return f"{kb / 1024 / 1024:.1f} GB"
+    return "Unknown"
+
+
+def uptime():
+    try:
+        secs = float(read("/proc/uptime").split()[0])
+    except (IndexError, ValueError):
+        return "Unknown"
+    h, m = int(secs // 3600), int(secs % 3600 // 60)
+    return f"{h} h {m} min" if h else f"{m} min"
+
+
+class About(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="About Keystone")
+        self.set_name("about")
+        self.set_default_size(460, 470)
+        self.set_resizable(False)
+        self.set_icon_name("help-about")
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        box.set_margin_top(24)
+        box.set_margin_bottom(20)
+        box.set_margin_start(28)
+        box.set_margin_end(28)
+        self.add(box)
+
+        arch = Gtk.DrawingArea()
+        arch.set_size_request(-1, 110)
+        arch.connect("draw", self.draw_arch)
+        box.pack_start(arch, False, False, 0)
+
+        rel = os_release()
+        name = Gtk.Label(label="KEYSTONE")
+        name.get_style_context().add_class("name")
+        box.pack_start(name, False, False, 0)
+        ver = Gtk.Label(label=f"Version {rel.get('VERSION', '0.1')}")
+        ver.get_style_context().add_class("version")
+        box.pack_start(ver, False, False, 6)
+
+        grid = Gtk.Grid(column_spacing=18, row_spacing=6)
+        grid.set_halign(Gtk.Align.CENTER)
+        debian = read("/etc/debian_version").strip()
+        rows = [
+            ("Desktop", "Keystone WM + Panel"),
+            ("Based on", f"Debian {debian}" if debian else "Debian"),
+            ("Kernel", platform.release()),
+            ("Processor", cpu_name()),
+            ("Memory", memory()),
+            ("User", os.environ.get("USER", "")),
+            ("Up for", uptime()),
+        ]
+        for i, (k, v) in enumerate(rows):
+            kl = Gtk.Label(label=k, xalign=1)
+            kl.get_style_context().add_class("key")
+            vl = Gtk.Label(label=v, xalign=0)
+            vl.get_style_context().add_class("value")
+            vl.set_selectable(True)
+            vl.set_line_wrap(True)
+            vl.set_max_width_chars(34)
+            grid.attach(kl, 0, i, 1, 1)
+            grid.attach(vl, 1, i, 1, 1)
+        box.pack_start(grid, False, False, 0)
+
+        credit = Gtk.Label(label="Built by Bedroom Code Studios")
+        credit.get_style_context().add_class("credit")
+        box.pack_end(credit, False, False, 0)
+
+    def draw_arch(self, widget, cr):
+        w, h = widget.get_allocated_width(), widget.get_allocated_height()
+        brand.draw_arch(cr, w / 2, h - 4, min(w / 2.2, (h - 8) / 1.1))
+
+
+def main():
+    win = About()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

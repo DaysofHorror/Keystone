@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Keystone
+Description=Keystone boot splash
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/keystone
+ScriptFile=/usr/share/plymouth/themes/keystone/keystone.script

@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Keystone Panel - the taskbar along the bottom of the screen.
+
+Apps button | open windows | network, sound, clock, power
+"""
+import array
+import subprocess
+import sys
+import time
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkX11", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, GdkX11, GLib, Gtk, Pango  # noqa: E402,F401
+
+from Xlib import X, Xatom, Xutil, display, error  # noqa: E402
+from Xlib.protocol import event as xevent  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/keystone")
+import brand  # noqa: E402
+
+HEIGHT = 42
+TASK_WIDTH = 210
+
+CSS = b"""
+#panel { background-color: #101218; border-top: 1px solid #2d3240; }
+#panel button {
+  background-image: none; background-color: transparent; border: none;
+  box-shadow: none; color: #e8e6e3; padding: 2px 10px; border-radius: 6px;
+  text-shadow: none; -gtk-icon-shadow: none;
+}
+#panel button:hover { background-color: #232733; }
+#panel button.task { border-bottom: 2px solid transparent; border-radius: 6px 6px 0 0; }
+#panel button.task.active { background-color: #232733; border-bottom: 2px solid #f2a541; }
+#panel button.task.hidden label { color: #7d828e; }
+#panel button#start { background-color: #1a1d25; margin-right: 6px; }
+#panel button#start:hover { background-color: #2d3240; }
+#panel .clock { font-weight: bold; color: #e8e6e3; }
+#panel .date { color: #8f949e; font-size: 9pt; }
+"""
+
+
+def spawn(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+class XState:
+    """Reads window information the Keystone WM publishes on the root window."""
+
+    def __init__(self):
+        self.d = display.Display()
+        self.root = self.d.screen().root
+        names = ["_NET_CLIENT_LIST", "_NET_ACTIVE_WINDOW", "_NET_WM_NAME",
+                 "UTF8_STRING", "_NET_WM_STATE", "_NET_WM_STATE_SKIP_TASKBAR",
+                 "_NET_WM_STATE_HIDDEN", "WM_STATE", "WM_CHANGE_STATE",
+                 "_NET_CLOSE_WINDOW", "_NET_WM_ICON", "_NET_WM_STRUT",
+                 "_NET_WM_STRUT_PARTIAL"]
+        self.A = {n: self.d.intern_atom(n) for n in names}
+        self.icon_cache = {}
+
+    def prop(self, win, name, ptype):
+        try:
+            p = win.get_full_property(self.A[name], ptype)
+            return p.value if p else None
+        except error.XError:
+            return None
+
+    def windows(self):
+        ids = self.prop(self.root, "_NET_CLIENT_LIST", Xatom.WINDOW) or []
+        active = self.prop(self.root, "_NET_ACTIVE_WINDOW", Xatom.WINDOW)
+        active = active[0] if active else 0
+        out = []
+        for wid in ids:
+            w = self.d.create_resource_object("window", wid)
+            states = list(self.prop(w, "_NET_WM_STATE", Xatom.ATOM) or [])
+            if self.A["_NET_WM_STATE_SKIP_TASKBAR"] in states:
+                continue
+            hidden = self.A["_NET_WM_STATE_HIDDEN"] in states
+            wm_state = self.prop(w, "WM_STATE", self.A["WM_STATE"])
+            if wm_state and wm_state[0] == Xutil.IconicState:
+                hidden = True
+            out.append((wid, self.title(w), wid == active, hidden))
+        return out
+
+    def title(self, w):
+        v = self.prop(w, "_NET_WM_NAME", self.A["UTF8_STRING"])
+        if v:
+            return v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+        try:
+            n = w.get_wm_name()
+            if isinstance(n, bytes):
+                n = n.decode("latin-1", "replace")
+            return n or "Untitled"
+        except error.XError:
+            return "Untitled"
+
+    def icon(self, wid, size=20):
+        if wid in self.icon_cache:
+            return self.icon_cache[wid]
+        pix = None
+        w = self.d.create_resource_object("window", wid)
+        data = self.prop(w, "_NET_WM_ICON", Xatom.CARDINAL)
+        if data:
+            data = list(data)
+            sizes, i = [], 0
+            while i + 2 <= len(data):
+                iw, ih = data[i], data[i + 1]
+                n = iw * ih
+                if iw <= 0 or ih <= 0 or i + 2 + n > len(data):
+                    break
+                sizes.append((iw, ih, i + 2))
+                i += 2 + n
+            big_enough = [s for s in sizes if s[0] >= 24]
+            if big_enough:
+                best = min(big_enough, key=lambda s: s[0])
+            else:
+                best = max(sizes, key=lambda s: s[0]) if sizes else None
+            if best:
+                iw, ih, start = best
+                raw = array.array("I", [v & 0xFFFFFFFF for v in data[start:start + iw * ih]])
+                b = raw.tobytes()  # little-endian ARGB -> B, G, R, A
+                rgba = bytearray(len(b))
+                rgba[0::4], rgba[1::4] = b[2::4], b[1::4]
+                rgba[2::4], rgba[3::4] = b[0::4], b[3::4]
+                try:
+                    pix = GdkPixbuf.Pixbuf.new_from_bytes(
+                        GLib.Bytes.new(bytes(rgba)), GdkPixbuf.Colorspace.RGB,
+                        True, 8, iw, ih, iw * 4)
+                    pix = pix.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
+                except Exception:
+                    pix = None
+        self.icon_cache[wid] = pix
+        return pix
+
+    def send_root(self, wid, atom, data):
+        w = self.d.create_resource_object("window", wid)
+        ev = xevent.ClientMessage(window=w, client_type=atom,
+                                  data=(32, (data + [0] * 5)[:5]))
+        self.root.send_event(ev, event_mask=X.SubstructureRedirectMask
+                             | X.SubstructureNotifyMask)
+        self.d.flush()
+
+    def activate(self, wid):
+        self.send_root(wid, self.d.intern_atom("_NET_ACTIVE_WINDOW"), [2, X.CurrentTime])
+
+    def minimise(self, wid):
+        self.send_root(wid, self.A["WM_CHANGE_STATE"], [Xutil.IconicState])
+
+    def close(self, wid):
+        self.send_root(wid, self.A["_NET_CLOSE_WINDOW"], [X.CurrentTime, 2])
+
+    def set_strut(self, xid, height, width, screen_h):
+        w = self.d.create_resource_object("window", xid)
+        w.change_property(self.A["_NET_WM_STRUT"], Xatom.CARDINAL, 32,
+                          [0, 0, 0, height])
+        w.change_property(self.A["_NET_WM_STRUT_PARTIAL"], Xatom.CARDINAL, 32,
+                          [0, 0, 0, height, 0, 0, 0, 0, 0, 0, 0, width - 1])
+        self.d.flush()
+
+
+class ArchIcon(Gtk.DrawingArea):
+    def __init__(self, w=26, h=18):
+        super().__init__()
+        self.set_size_request(w, h)
+        self.connect("draw", self.on_draw)
+
+    def on_draw(self, widget, cr):
+        a = widget.get_allocation()
+        size = min(a.width / 2.2, a.height / 1.1)
+        brand.draw_arch(cr, a.width / 2, a.height - 1, size)
+
+
+class Panel(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Keystone Panel")
+        self.set_name("panel")
+        self.set_type_hint(Gdk.WindowTypeHint.DOCK)
+        self.set_decorated(False)
+        self.set_accept_focus(False)
+        self.set_skip_taskbar_hint(True)
+        self.stick()
+
+        self.xs = XState()
+        self.signature = None
+
+        box = Gtk.Box(spacing=4)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+        self.add(box)
+
+        # Apps button
+        start = Gtk.Button()
+        start.set_name("start")
+        inner = Gtk.Box(spacing=8)
+        inner.pack_start(ArchIcon(), False, False, 0)
+        inner.pack_start(Gtk.Label(label="Apps"), False, False, 0)
+        start.add(inner)
+        start.set_tooltip_text("Apps (Super key)")
+        start.connect("clicked", lambda *_: spawn(["keystone-launcher"]))
+        box.pack_start(start, False, False, 0)
+
+        # Task list
+        self.tasks = Gtk.Box(spacing=2)
+        box.pack_start(self.tasks, True, True, 0)
+
+        # Right side
+        right = Gtk.Box(spacing=2)
+        box.pack_end(right, False, False, 0)
+        right.pack_start(self.icon_button("network-wireless-symbolic", "Wi-Fi & network",
+                                          lambda *_: spawn(["keystone-terminal", "-e", "nmtui"])),
+                         False, False, 0)
+        right.pack_start(self.icon_button("audio-volume-high-symbolic", "Sound",
+                                          lambda *_: spawn(["pavucontrol"])),
+                         False, False, 0)
+
+        clock_btn = Gtk.Button()
+        cbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.clock = Gtk.Label()
+        self.clock.get_style_context().add_class("clock")
+        self.date = Gtk.Label()
+        self.date.get_style_context().add_class("date")
+        cbox.pack_start(self.clock, False, False, 0)
+        cbox.pack_start(self.date, False, False, 0)
+        clock_btn.add(cbox)
+        right.pack_start(clock_btn, False, False, 0)
+
+        self.power = self.icon_button("system-shutdown-symbolic", "Power", self.on_power)
+        right.pack_start(self.power, False, False, 0)
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        self.place()
+        Gdk.Screen.get_default().connect("size-changed", lambda *_: self.place())
+        self.connect("map-event", lambda *_: self.apply_strut())
+
+        self.tick_clock()
+        GLib.timeout_add(1000, self.tick_clock)
+        GLib.timeout_add(400, self.refresh_tasks)
+
+    def icon_button(self, icon, tip, cb):
+        b = Gtk.Button()
+        b.add(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.LARGE_TOOLBAR))
+        b.set_tooltip_text(tip)
+        b.connect("clicked", cb)
+        return b
+
+    def screen_geom(self):
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        return mon.get_geometry()
+
+    def place(self):
+        g = self.screen_geom()
+        self.sw, self.sh = g.x + g.width, g.y + g.height
+        self.set_size_request(g.width, HEIGHT)
+        self.resize(g.width, HEIGHT)
+        self.move(g.x, self.sh - HEIGHT)
+        self.apply_strut()
+
+    def apply_strut(self):
+        win = self.get_window()
+        if win is not None:
+            self.xs.set_strut(win.get_xid(), HEIGHT, self.sw, self.sh)
+
+    def tick_clock(self):
+        self.clock.set_text(time.strftime("%H:%M"))
+        self.date.set_text(time.strftime("%a %d %b"))
+        return True
+
+    def refresh_tasks(self):
+        try:
+            wins = self.xs.windows()
+        except Exception:
+            return True
+        sig = tuple(wins)
+        if sig == self.signature:
+            return True
+        self.signature = sig
+        for child in self.tasks.get_children():
+            self.tasks.remove(child)
+        live = set()
+        for wid, title, active, hidden in wins:
+            live.add(wid)
+            btn = Gtk.Button()
+            btn.get_style_context().add_class("task")
+            if active and not hidden:
+                btn.get_style_context().add_class("active")
+            if hidden:
+                btn.get_style_context().add_class("hidden")
+            inner = Gtk.Box(spacing=8)
+            pix = self.xs.icon(wid)
+            if pix is not None:
+                inner.pack_start(Gtk.Image.new_from_pixbuf(pix), False, False, 0)
+            else:
+                inner.pack_start(Gtk.Image.new_from_icon_name(
+                    "application-x-executable-symbolic", Gtk.IconSize.MENU), False, False, 0)
+            lbl = Gtk.Label(label=title, xalign=0)
+            lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            lbl.set_max_width_chars(22)
+            inner.pack_start(lbl, True, True, 0)
+            btn.add(inner)
+            btn.set_size_request(TASK_WIDTH, -1)
+            btn.set_tooltip_text(title)
+            btn.connect("button-press-event", self.on_task_press, wid, active, hidden)
+            self.tasks.pack_start(btn, False, False, 0)
+        for wid in list(self.xs.icon_cache):
+            if wid not in live:
+                del self.xs.icon_cache[wid]
+        self.tasks.show_all()
+        return True
+
+    def on_task_press(self, btn, ev, wid, active, hidden):
+        if ev.button == 1:
+            if active and not hidden:
+                self.xs.minimise(wid)
+            else:
+                self.xs.activate(wid)
+            self.signature = None
+        elif ev.button == 2:
+            self.xs.close(wid)
+        elif ev.button == 3:
+            menu = Gtk.Menu()
+            for label, fn in (("Bring to front", self.xs.activate),
+                              ("Minimise", self.xs.minimise),
+                              ("Close", self.xs.close)):
+                item = Gtk.MenuItem(label=label)
+                item.connect("activate", lambda _i, f=fn: f(wid))
+                menu.append(item)
+            menu.show_all()
+            menu.popup_at_widget(btn, Gdk.Gravity.NORTH_WEST,
+                                 Gdk.Gravity.SOUTH_WEST, ev)
+        return True
+
+    def on_power(self, btn):
+        menu = Gtk.Menu()
+        for label, cmd in (("Restart desktop", ["pkill", "-f", "keystone-wm"]),
+                           ("Restart", ["systemctl", "reboot"]),
+                           ("Shut down", ["systemctl", "poweroff"])):
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda _i, c=cmd: spawn(c))
+            menu.append(item)
+        menu.show_all()
+        menu.popup_at_widget(btn, Gdk.Gravity.NORTH_EAST, Gdk.Gravity.SOUTH_EAST, None)
+
+
+def main():
+    win = Panel()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

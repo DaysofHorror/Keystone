@@ -1,0 +1,16 @@
+#!/bin/sh
+# Keystone desktop session: window manager, then desktop and panel.
+export XDG_CURRENT_DESKTOP=Keystone
+export XDG_SESSION_DESKTOP=keystone
+
+xsetroot -solid "#14161c" -cursor_name left_ptr
+setxkbmap gb 2>/dev/null || true
+
+/usr/bin/keystone-wm &
+WM=$!
+sleep 0.4
+
+/usr/bin/keystone-desktop &
+/usr/bin/keystone-panel &
+
+wait $WM

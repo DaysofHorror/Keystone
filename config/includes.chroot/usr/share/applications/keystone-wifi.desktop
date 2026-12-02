@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Wi-Fi & Network
+Comment=Connect to Wi-Fi
+Exec=keystone-terminal -e nmtui
+Icon=network-wireless-symbolic
+Categories=System;Settings;

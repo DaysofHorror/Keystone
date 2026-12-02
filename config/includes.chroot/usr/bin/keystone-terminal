@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Keystone Terminal.
+
+  keystone-terminal            open a shell
+  keystone-terminal -e CMD...  run a command (e.g. nmtui)
+
+Ctrl+Shift+C / V copy & paste, Ctrl+Shift+N new window,
+Ctrl+plus / Ctrl+minus / Ctrl+0 change text size.
+"""
+import os
+import pwd
+import subprocess
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Vte", "2.91")
+from gi.repository import Gdk, GLib, Gtk, Pango, Vte  # noqa: E402
+
+PALETTE = [
+    "#1a1d25", "#e5534b", "#57ab5a", "#f2a541", "#539bf5", "#b083f0", "#39c5cf", "#c9cdd4",
+    "#4a5160", "#ff7b72", "#7ee787", "#ffc66d", "#79c0ff", "#d2a8ff", "#56d4dd", "#ffffff",
+]
+FG, BG, CURSOR = "#e8e6e3", "#101218", "#f2a541"
+
+
+def rgba(hexv):
+    c = Gdk.RGBA()
+    c.parse(hexv)
+    return c
+
+
+class Terminal(Gtk.Window):
+    def __init__(self, argv):
+        super().__init__(title="Terminal")
+        self.set_default_size(820, 500)
+        self.set_icon_name("utilities-terminal")
+        self.font_size = 11
+
+        self.term = Vte.Terminal()
+        self.term.set_colors(rgba(FG), rgba(BG), [rgba(c) for c in PALETTE])
+        self.term.set_color_cursor(rgba(CURSOR))
+        self.term.set_scrollback_lines(10000)
+        self.term.set_mouse_autohide(True)
+        self.apply_font()
+        self.term.connect("child-exited", lambda *_: self.destroy())
+        self.term.connect("window-title-changed", self.on_title)
+        self.connect("key-press-event", self.on_key)
+
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(self.term)
+        self.add(scroll)
+
+        shell = pwd.getpwuid(os.getuid()).pw_shell or "/bin/bash"
+        cmd = argv if argv else [shell]
+        self.term.spawn_async(
+            Vte.PtyFlags.DEFAULT, os.path.expanduser("~"), cmd,
+            None, GLib.SpawnFlags.SEARCH_PATH, None, None, -1, None, None, None)
+
+    def apply_font(self):
+        self.term.set_font(Pango.FontDescription(f"DejaVu Sans Mono {self.font_size}"))
+
+    def on_title(self, term):
+        title = term.get_window_title()
+        self.set_title(title if title else "Terminal")
+
+    def on_key(self, win, ev):
+        ctrl = ev.state & Gdk.ModifierType.CONTROL_MASK
+        shift = ev.state & Gdk.ModifierType.SHIFT_MASK
+        k = Gdk.keyval_to_lower(ev.keyval)
+        if ctrl and shift and k == Gdk.KEY_c:
+            self.term.copy_clipboard_format(Vte.Format.TEXT)
+            return True
+        if ctrl and shift and k == Gdk.KEY_v:
+            self.term.paste_clipboard()
+            return True
+        if ctrl and shift and k == Gdk.KEY_n:
+            subprocess.Popen(["keystone-terminal"], start_new_session=True)
+            return True
+        if ctrl and k in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+            self.font_size = min(self.font_size + 1, 32)
+            self.apply_font()
+            return True
+        if ctrl and k in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+            self.font_size = max(self.font_size - 1, 6)
+            self.apply_font()
+            return True
+        if ctrl and k == Gdk.KEY_0:
+            self.font_size = 11
+            self.apply_font()
+            return True
+        return False
+
+
+def main():
+    args = sys.argv[1:]
+    argv = args[1:] if args[:1] == ["-e"] else []
+    win = Terminal(argv)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

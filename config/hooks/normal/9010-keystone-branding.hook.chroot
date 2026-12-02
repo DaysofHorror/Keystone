@@ -1,0 +1,33 @@
+#!/bin/sh
+# Runs inside the new system while the ISO is being built.
+set -e
+
+VERSION="0.1"
+
+# Identify the OS as Keystone
+cat > /usr/lib/os-release <<EOF
+PRETTY_NAME="Keystone ${VERSION}"
+NAME="Keystone"
+VERSION="${VERSION}"
+VERSION_ID="${VERSION}"
+ID=keystone
+ID_LIKE=debian
+HOME_URL="https://github.com/DaysofHorror/keystone"
+EOF
+ln -sf ../usr/lib/os-release /etc/os-release
+
+cat > /etc/issue <<'EOF'
+Keystone \r  (\l)
+
+EOF
+echo "Keystone ${VERSION}" > /etc/issue.net
+
+# Our programs must be executable
+chmod +x /usr/bin/keystone-*
+
+# Boot splash: render the arch logo images from our own brand code
+python3 /usr/lib/keystone/brand.py /usr/share/plymouth/themes/keystone || true
+if command -v plymouth-set-default-theme >/dev/null 2>&1; then
+  plymouth-set-default-theme keystone || true
+fi
+update-initramfs -u -k all || true

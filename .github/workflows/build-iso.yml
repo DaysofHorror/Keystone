@@ -1,0 +1,38 @@
+name: Build Keystone ISO
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+      options: --privileged
+    steps:
+      - name: Install build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends live-build debootstrap ca-certificates git xorriso squashfs-tools mtools dosfstools grub-efi-amd64-bin grub-pc-bin syslinux isolinux syslinux-common
+
+      - uses: actions/checkout@v4
+
+      - name: Build the ISO
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Publish as a GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
+          name: Keystone build ${{ github.run_number }}
+          body: Download the .iso below and boot it in VirtualBox or from a USB stick.
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/') }}
+          files: keystone-*.iso

@@ -1,0 +1,1098 @@
+#!/usr/bin/env python3
+"""Keystone WM - the Keystone window manager.
+
+A small reparenting X11 window manager written from scratch with python-xlib.
+
+  * Title bars with minimise / maximise / close
+  * Drag title to move, drag edges to resize, double-click title to maximise
+  * Drag a window to the top of the screen to maximise it
+  * Alt + left-drag moves, Alt + right-drag resizes
+  * Click to focus, Alt+Tab switching, Alt+F4 close
+  * Super opens the launcher, Ctrl+Alt+T opens the terminal
+  * Super+Up maximise, Super+Down minimise, Super+D show desktop
+  * Enough EWMH for the panel, GTK and Firefox (fullscreen video works)
+"""
+import os
+import signal
+import subprocess
+import sys
+import time
+
+from Xlib import X, XK, Xatom, Xutil, display, error
+from Xlib.protocol import event as xevent
+
+BORDER = 5
+TITLE = 28
+BTN = 14          # button circle diameter
+BTN_GAP = 22      # spacing between buttons
+MIN_W, MIN_H = 120, 60
+DOUBLE_CLICK = 0.4
+
+# Theme (hex)
+COL = {
+    "title_active": "#232733",
+    "title_inactive": "#1a1d25",
+    "border_active": "#2d3240",
+    "border_inactive": "#1a1d25",
+    "accent": "#f2a541",
+    "text_active": "#e8e6e3",
+    "text_inactive": "#7d828e",
+    "close": "#e5534b",
+    "max": "#f2a541",
+    "min": "#57ab5a",
+    "btn_inactive": "#3a3f4c",
+}
+
+TERMINAL = ["keystone-terminal"]
+LAUNCHER = ["keystone-launcher"]
+FILES = ["pcmanfm"]
+
+LOCK_MASKS = (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask)
+
+
+def log(*a):
+    print("keystone-wm:", *a, file=sys.stderr, flush=True)
+
+
+def spawn(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as e:
+        log("could not start", cmd, e)
+
+
+class Client:
+    def __init__(self, win, frame, deco):
+        self.win = win
+        self.frame = frame
+        self.deco = deco
+        self.x = self.y = 0
+        self.w = self.h = 100
+        self.title = ""
+        self.maximised = False
+        self.fullscreen = False
+        self.minimised = False
+        self.restore = None
+        self.min_w, self.min_h = MIN_W, MIN_H
+        self.protocols = []
+        self.accepts_input = True
+        self.ignore_unmap = 0
+
+    def offsets(self):
+        """(left, top, right, bottom) frame decoration sizes."""
+        if self.deco and not self.fullscreen:
+            return BORDER, TITLE, BORDER, BORDER
+        return 0, 0, 0, 0
+
+
+class WM:
+    def __init__(self):
+        self.d = display.Display()
+        self.screen = self.d.screen()
+        self.root = self.screen.root
+        self.clients = {}       # client window id -> Client
+        self.frames = {}        # frame window id -> Client
+        self.docks = {}         # window id -> window
+        self.desktops = {}      # window id -> window
+        self.history = []       # focus order, most recent first
+        self.active = None
+        self.drag = None
+        self.pressed_button = None
+        self.last_click = (None, 0.0)
+        self.cycling = None
+        self.super_alone = False
+        self.cascade = 0
+        self.workarea = (0, 0, self.screen.width_in_pixels,
+                         self.screen.height_in_pixels)
+
+        self.d.set_error_handler(self.on_x_error)
+        self._atoms()
+        self._become_wm()
+        self._colours()
+        self._fonts_and_cursors()
+        self._ewmh_setup()
+        self._keys()
+        self._adopt_existing()
+        self.update_workarea()
+
+    # ------------------------------------------------------------------ setup
+    def on_x_error(self, err, request):
+        # Windows vanish all the time; asynchronous errors are expected.
+        pass
+
+    def atom(self, name):
+        return self.d.intern_atom(name)
+
+    def _atoms(self):
+        names = [
+            "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_TAKE_FOCUS", "WM_STATE",
+            "WM_CHANGE_STATE", "UTF8_STRING", "_MOTIF_WM_HINTS",
+            "_NET_SUPPORTED", "_NET_SUPPORTING_WM_CHECK", "_NET_WM_NAME",
+            "_NET_CLIENT_LIST", "_NET_CLIENT_LIST_STACKING",
+            "_NET_ACTIVE_WINDOW", "_NET_CLOSE_WINDOW", "_NET_WORKAREA",
+            "_NET_NUMBER_OF_DESKTOPS", "_NET_CURRENT_DESKTOP",
+            "_NET_DESKTOP_GEOMETRY", "_NET_FRAME_EXTENTS",
+            "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL",
+            "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DOCK",
+            "_NET_WM_WINDOW_TYPE_DESKTOP", "_NET_WM_WINDOW_TYPE_SPLASH",
+            "_NET_WM_WINDOW_TYPE_NOTIFICATION", "_NET_WM_WINDOW_TYPE_DIALOG",
+            "_NET_WM_WINDOW_TYPE_NORMAL",
+            "_NET_WM_STATE", "_NET_WM_STATE_FULLSCREEN",
+            "_NET_WM_STATE_MAXIMIZED_VERT", "_NET_WM_STATE_MAXIMIZED_HORZ",
+            "_NET_WM_STATE_HIDDEN", "_NET_WM_STATE_SKIP_TASKBAR",
+            "_NET_WM_STATE_FOCUSED",
+        ]
+        self.A = {n: self.atom(n) for n in names}
+
+    def _become_wm(self):
+        catch = error.CatchError(error.BadAccess)
+        self.root.change_attributes(
+            event_mask=X.SubstructureRedirectMask | X.SubstructureNotifyMask
+            | X.StructureNotifyMask | X.PropertyChangeMask,
+            onerror=catch)
+        self.d.sync()
+        if catch.get_error():
+            log("another window manager is already running")
+            sys.exit(1)
+
+    def _colours(self):
+        cm = self.screen.default_colormap
+        self.px = {}
+        for k, hexv in COL.items():
+            r, g, b = (int(hexv[i:i + 2], 16) for i in (1, 3, 5))
+            self.px[k] = cm.alloc_color(r * 257, g * 257, b * 257).pixel
+        self.gc = self.root.create_gc(foreground=self.px["text_active"],
+                                      background=self.px["title_active"])
+
+    def _fonts_and_cursors(self):
+        self.font = None
+        for pattern in ("-misc-fixed-bold-r-normal--13-*-*-*-*-*-iso8859-1",
+                        "-*-*-bold-r-normal--13-*-*-*-*-*-iso8859-1",
+                        "fixed"):
+            names = self.d.list_fonts(pattern, 1)
+            if names:
+                self.font = self.d.open_font(names[0])
+                break
+        if self.font:
+            self.gc.change(font=self.font)
+            info = self.font.query()
+            self.font_ascent = info.font_ascent
+            self.font_descent = info.font_descent
+        else:
+            self.font_ascent, self.font_descent = 10, 3
+
+        cf = self.d.open_font("cursor")
+
+        def cur(n):
+            return cf.create_glyph_cursor(cf, n, n + 1, (0, 0, 0),
+                                          (65535, 65535, 65535))
+        self.cursors = {
+            "normal": cur(68), "move": cur(52),
+            "br": cur(14), "bl": cur(12), "b": cur(16),
+            "l": cur(70), "r": cur(96),
+        }
+        self.root.change_attributes(cursor=self.cursors["normal"])
+
+    def _ewmh_setup(self):
+        A = self.A
+        self.check_win = self.root.create_window(-10, -10, 1, 1, 0,
+                                                 X.CopyFromParent)
+        for w in (self.root, self.check_win):
+            w.change_property(A["_NET_SUPPORTING_WM_CHECK"], Xatom.WINDOW, 32,
+                              [self.check_win.id])
+        self.check_win.change_property(A["_NET_WM_NAME"], A["UTF8_STRING"], 8,
+                                       b"Keystone")
+        supported = [A[n] for n in A if n.startswith("_NET_")]
+        self.root.change_property(A["_NET_SUPPORTED"], Xatom.ATOM, 32, supported)
+        self.root.change_property(A["_NET_NUMBER_OF_DESKTOPS"], Xatom.CARDINAL, 32, [1])
+        self.root.change_property(A["_NET_CURRENT_DESKTOP"], Xatom.CARDINAL, 32, [0])
+        self.update_client_list()
+        self.set_active_prop(None)
+
+    def _keys(self):
+        def kc(name):
+            return self.d.keysym_to_keycode(XK.string_to_keysym(name))
+        self.kc = {n: kc(n) for n in
+                   ("F4", "Tab", "t", "Super_L", "Super_R", "Up", "Down",
+                    "d", "e", "Alt_L", "Alt_R", "Escape")}
+        M1, M4, C = X.Mod1Mask, X.Mod4Mask, X.ControlMask
+        self.bindings = {
+            (M1, self.kc["F4"]): self.close_active,
+            (M1, self.kc["Tab"]): self.cycle_next,
+            (C | M1, self.kc["t"]): lambda: spawn(TERMINAL),
+            (M4, self.kc["Up"]): self.toggle_max_active,
+            (M4, self.kc["Down"]): self.minimise_active,
+            (M4, self.kc["d"]): self.show_desktop,
+            (M4, self.kc["e"]): lambda: spawn(FILES),
+        }
+        grabs = list(self.bindings.keys())
+        grabs += [(0, self.kc["Super_L"]), (0, self.kc["Super_R"])]
+        for mods, code in grabs:
+            if not code:
+                continue
+            for extra in LOCK_MASKS:
+                self.root.grab_key(code, mods | extra, True,
+                                   X.GrabModeAsync, X.GrabModeAsync)
+
+    def _adopt_existing(self):
+        for w in self.root.query_tree().children:
+            try:
+                attrs = w.get_attributes()
+                if attrs.override_redirect or attrs.map_state != X.IsViewable:
+                    continue
+                if w.id == self.check_win.id:
+                    continue
+                self.manage(w, already_mapped=True)
+            except error.XError:
+                continue
+
+    # -------------------------------------------------------------- properties
+    def get_atoms(self, win, name):
+        try:
+            p = win.get_full_property(self.A[name], Xatom.ATOM)
+            return list(p.value) if p else []
+        except error.XError:
+            return []
+
+    def get_cardinals(self, win, name):
+        try:
+            p = win.get_full_property(self.A[name], Xatom.CARDINAL)
+            return list(p.value) if p else []
+        except error.XError:
+            return []
+
+    def get_title(self, win):
+        try:
+            p = win.get_full_property(self.A["_NET_WM_NAME"], self.A["UTF8_STRING"])
+            if p and p.value:
+                v = p.value
+                return v.decode("utf-8", "replace") if isinstance(v, bytes) else str(v)
+            name = win.get_wm_name()
+            if isinstance(name, bytes):
+                name = name.decode("latin-1", "replace")
+            return name or ""
+        except error.XError:
+            return ""
+
+    def wants_no_decorations(self, win):
+        try:
+            p = win.get_full_property(self.A["_MOTIF_WM_HINTS"],
+                                      self.A["_MOTIF_WM_HINTS"])
+            if p and len(p.value) >= 3:
+                flags, _funcs, decorations = p.value[0], p.value[1], p.value[2]
+                return bool(flags & 2) and decorations == 0
+        except error.XError:
+            pass
+        return False
+
+    def set_wm_state(self, c, state):
+        c.win.change_property(self.A["WM_STATE"], self.A["WM_STATE"], 32,
+                              [state, X.NONE])
+
+    def set_net_state(self, c):
+        A = self.A
+        ours = {A["_NET_WM_STATE_FULLSCREEN"], A["_NET_WM_STATE_MAXIMIZED_VERT"],
+                A["_NET_WM_STATE_MAXIMIZED_HORZ"], A["_NET_WM_STATE_HIDDEN"],
+                A["_NET_WM_STATE_FOCUSED"]}
+        states = [a for a in self.get_atoms(c.win, "_NET_WM_STATE") if a not in ours]
+        if c.fullscreen:
+            states.append(A["_NET_WM_STATE_FULLSCREEN"])
+        if c.maximised:
+            states += [A["_NET_WM_STATE_MAXIMIZED_VERT"], A["_NET_WM_STATE_MAXIMIZED_HORZ"]]
+        if c.minimised:
+            states.append(A["_NET_WM_STATE_HIDDEN"])
+        if c is self.active:
+            states.append(A["_NET_WM_STATE_FOCUSED"])
+        c.win.change_property(A["_NET_WM_STATE"], Xatom.ATOM, 32, states)
+
+    def update_client_list(self):
+        ids = [c.win.id for c in self.clients.values()]
+        self.root.change_property(self.A["_NET_CLIENT_LIST"], Xatom.WINDOW, 32, ids)
+        stacking = [c.win.id for c in reversed(self.history)]
+        self.root.change_property(self.A["_NET_CLIENT_LIST_STACKING"],
+                                  Xatom.WINDOW, 32, stacking)
+
+    def set_active_prop(self, c):
+        self.root.change_property(self.A["_NET_ACTIVE_WINDOW"], Xatom.WINDOW, 32,
+                                  [c.win.id if c else X.NONE])
+
+    # --------------------------------------------------------------- workarea
+    def screen_size(self):
+        g = self.root.get_geometry()
+        return g.width, g.height
+
+    def update_workarea(self):
+        sw, sh = self.screen_size()
+        left = right = top = bottom = 0
+        for w in list(self.docks.values()):
+            s = self.get_cardinals(w, "_NET_WM_STRUT_PARTIAL")[:4] or \
+                self.get_cardinals(w, "_NET_WM_STRUT")[:4]
+            if len(s) == 4:
+                left, right = max(left, s[0]), max(right, s[1])
+                top, bottom = max(top, s[2]), max(bottom, s[3])
+        self.workarea = (left, top, sw - left - right, sh - top - bottom)
+        self.root.change_property(self.A["_NET_WORKAREA"], Xatom.CARDINAL, 32,
+                                  list(self.workarea))
+        self.root.change_property(self.A["_NET_DESKTOP_GEOMETRY"], Xatom.CARDINAL,
+                                  32, [sw, sh])
+        for c in self.clients.values():
+            if c.fullscreen:
+                self.move_resize(c, 0, 0, sw, sh)
+            elif c.maximised:
+                self.move_resize(c, *self.workarea)
+
+    # ------------------------------------------------------------- managing
+    def manage(self, win, already_mapped=False):
+        if win.id in self.clients or win.id in self.docks or win.id in self.desktops:
+            return
+        attrs = win.get_attributes()
+        if attrs.override_redirect:
+            return
+        A = self.A
+        types = self.get_atoms(win, "_NET_WM_WINDOW_TYPE")
+
+        if A["_NET_WM_WINDOW_TYPE_DOCK"] in types:
+            win.change_attributes(event_mask=X.PropertyChangeMask | X.StructureNotifyMask)
+            self.docks[win.id] = win
+            win.map()
+            win.configure(stack_mode=X.Above)
+            self.update_workarea()
+            return
+        if A["_NET_WM_WINDOW_TYPE_DESKTOP"] in types:
+            win.change_attributes(event_mask=X.StructureNotifyMask)
+            self.desktops[win.id] = win
+            for button in (1, 3):
+                win.grab_button(button, X.AnyModifier, True, X.ButtonPressMask,
+                                X.GrabModeSync, X.GrabModeAsync, X.NONE, X.NONE)
+            win.map()
+            win.configure(stack_mode=X.Below)
+            return
+        if A["_NET_WM_WINDOW_TYPE_SPLASH"] in types or \
+                A["_NET_WM_WINDOW_TYPE_NOTIFICATION"] in types:
+            win.map()
+            win.configure(stack_mode=X.Above)
+            return
+
+        deco = not self.wants_no_decorations(win)
+        geom = win.get_geometry()
+        cw, ch = max(geom.width, 1), max(geom.height, 1)
+
+        frame = self.root.create_window(
+            0, 0, 10, 10, 0, self.screen.root_depth, X.InputOutput,
+            X.CopyFromParent,
+            background_pixel=self.px["border_active"],
+            event_mask=X.ExposureMask | X.ButtonPressMask | X.ButtonReleaseMask
+            | X.SubstructureRedirectMask,
+            cursor=self.cursors["normal"])
+        c = Client(win, frame, deco)
+        c.title = self.get_title(win)
+        try:
+            c.protocols = list(win.get_wm_protocols() or [])
+        except error.XError:
+            c.protocols = []
+        try:
+            hints = win.get_wm_hints()
+            if hints and hints.flags & Xutil.InputHint:
+                c.accepts_input = bool(hints.input)
+        except error.XError:
+            pass
+        user_pos = False
+        try:
+            nh = win.get_wm_normal_hints()
+            if nh:
+                if nh.flags & Xutil.PMinSize:
+                    c.min_w = max(nh.min_width, 1)
+                    c.min_h = max(nh.min_height, 1)
+                user_pos = bool(nh.flags & (Xutil.USPosition | Xutil.PPosition))
+        except error.XError:
+            pass
+
+        l, t, r, b = c.offsets()
+        wx, wy, ww, wh = self.workarea
+        fw = min(cw + l + r, ww)
+        fh = min(ch + t + b, wh)
+
+        parent = None
+        try:
+            parent = win.get_wm_transient_for()
+        except error.XError:
+            pass
+        pc = self.clients.get(parent.id) if parent else None
+
+        if pc:
+            fx = pc.x + (pc.w - fw) // 2
+            fy = pc.y + (pc.h - fh) // 2
+        elif user_pos and (geom.x or geom.y):
+            fx, fy = geom.x, geom.y
+        else:
+            off = (self.cascade % 8) * 26
+            self.cascade += 1
+            fx = wx + (ww - fw) // 2 + off - 90
+            fy = wy + (wh - fh) // 2 + off - 90
+        fx = max(wx, min(fx, wx + ww - fw))
+        fy = max(wy, min(fy, wy + wh - fh))
+
+        if already_mapped:
+            c.ignore_unmap += 1
+        win.change_save_set(X.SetModeInsert)
+        win.reparent(frame, l, t)
+        win.change_attributes(event_mask=X.PropertyChangeMask | X.StructureNotifyMask)
+        win.configure(border_width=0)
+        for button in (1, 2, 3):
+            win.grab_button(button, X.AnyModifier, True, X.ButtonPressMask,
+                            X.GrabModeSync, X.GrabModeAsync, X.NONE, X.NONE)
+        for extra in LOCK_MASKS:
+            frame.grab_button(1, X.Mod1Mask | extra, True,
+                              X.ButtonPressMask | X.ButtonReleaseMask | X.ButtonMotionMask,
+                              X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE)
+            frame.grab_button(3, X.Mod1Mask | extra, True,
+                              X.ButtonPressMask | X.ButtonReleaseMask | X.ButtonMotionMask,
+                              X.GrabModeAsync, X.GrabModeAsync, X.NONE, X.NONE)
+
+        self.clients[win.id] = c
+        self.frames[frame.id] = c
+        win.change_property(self.A["_NET_FRAME_EXTENTS"], Xatom.CARDINAL, 32,
+                            [l, r, t, b])
+        self.move_resize(c, fx, fy, fw, fh)
+
+        if A["_NET_WM_STATE_FULLSCREEN"] in self.get_atoms(win, "_NET_WM_STATE"):
+            self.set_fullscreen(c, True)
+
+        win.map()
+        frame.map()
+        self.set_wm_state(c, Xutil.NormalState)
+        self.history.insert(0, c)
+        self.raise_client(c)
+        self.focus(c)
+        self.update_client_list()
+
+    def unmanage(self, c, destroyed=False):
+        self.clients.pop(c.win.id, None)
+        self.frames.pop(c.frame.id, None)
+        if c in self.history:
+            self.history.remove(c)
+        if self.drag and self.drag["c"] is c:
+            self.end_drag()
+        if not destroyed:
+            try:
+                self.set_wm_state(c, Xutil.WithdrawnState)
+                c.win.reparent(self.root, c.x, c.y)
+                c.win.change_save_set(X.SetModeDelete)
+            except error.XError:
+                pass
+        try:
+            c.frame.destroy()
+        except error.XError:
+            pass
+        if self.active is c:
+            self.active = None
+            self.focus_next()
+        self.update_client_list()
+
+    # ----------------------------------------------------------- geometry
+    def move_resize(self, c, x, y, w, h):
+        l, t, r, b = c.offsets()
+        w = max(w, c.min_w + l + r if not c.fullscreen else w, 1)
+        h = max(h, c.min_h + t + b if not c.fullscreen else h, 1)
+        c.x, c.y, c.w, c.h = int(x), int(y), int(w), int(h)
+        c.frame.configure(x=c.x, y=c.y, width=c.w, height=c.h)
+        c.win.configure(x=l, y=t, width=max(c.w - l - r, 1),
+                        height=max(c.h - t - b, 1))
+        self.send_configure(c)
+        self.draw_frame(c)
+
+    def move(self, c, x, y):
+        c.x, c.y = int(x), int(y)
+        c.frame.configure(x=c.x, y=c.y)
+        self.send_configure(c)
+
+    def send_configure(self, c):
+        """Tell the client where it really is on screen (ICCCM 4.1.5)."""
+        l, t, r, b = c.offsets()
+        ev = xevent.ConfigureNotify(
+            window=c.win, event=c.win, x=c.x + l, y=c.y + t,
+            width=max(c.w - l - r, 1), height=max(c.h - t - b, 1),
+            border_width=0, above_sibling=X.NONE, override=False)
+        try:
+            c.win.send_event(ev, event_mask=X.StructureNotifyMask)
+        except error.XError:
+            pass
+
+    # ------------------------------------------------------------ drawing
+    def draw_frame(self, c):
+        if not c.deco or c.fullscreen:
+            return
+        active = c is self.active
+        f, gc = c.frame, self.gc
+        w, h = c.w, c.h
+        try:
+            gc.change(foreground=self.px["border_active" if active else "border_inactive"])
+            f.fill_rectangle(gc, 0, TITLE, BORDER, h - TITLE)
+            f.fill_rectangle(gc, w - BORDER, TITLE, BORDER, h - TITLE)
+            f.fill_rectangle(gc, 0, h - BORDER, w, BORDER)
+            gc.change(foreground=self.px["title_active" if active else "title_inactive"])
+            f.fill_rectangle(gc, 0, 0, w, TITLE)
+            if active:
+                gc.change(foreground=self.px["accent"])
+                f.fill_rectangle(gc, 0, 0, w, 2)
+
+            # buttons: close, maximise, minimise (right to left)
+            cy = (TITLE - BTN) // 2 + 1
+            for i, name in enumerate(("close", "max", "min")):
+                cx = w - 10 - BTN - i * BTN_GAP
+                gc.change(foreground=self.px[name if active else "btn_inactive"])
+                f.fill_arc(gc, cx, cy, BTN, BTN, 0, 360 * 64)
+
+            # title text
+            text = c.title.encode("latin-1", "replace").decode("latin-1")
+            text = "".join(ch if 32 <= ord(ch) < 127 or ord(ch) >= 160 else "?"
+                           for ch in text)
+            max_w = w - 3 * BTN_GAP - 36
+            if self.font and text and \
+                    self.font.query_text_extents(text).overall_width > max_w:
+                while text and \
+                        self.font.query_text_extents(text + "...").overall_width > max_w:
+                    text = text[:-1]
+                text = text + "..." if text else ""
+            gc.change(foreground=self.px["text_active" if active else "text_inactive"])
+            ty = (TITLE + self.font_ascent - self.font_descent) // 2 + 1
+            if text:
+                f.draw_text(gc, 14, ty, text)
+        except error.XError:
+            pass
+
+    def button_at(self, c, ex, ey):
+        if not c.deco or ey >= TITLE:
+            return None
+        for i, name in enumerate(("close", "max", "min")):
+            cx = c.w - 10 - BTN - i * BTN_GAP
+            if cx - 4 <= ex <= cx + BTN + 4:
+                return name
+        return None
+
+    # -------------------------------------------------------------- focus
+    def raise_client(self, c):
+        try:
+            c.frame.configure(stack_mode=X.Above)
+            if not c.fullscreen:
+                for w in self.docks.values():
+                    w.configure(stack_mode=X.Above)
+        except error.XError:
+            pass
+
+    def focus(self, c, remember=True):
+        prev = self.active
+        if c is None:
+            self.active = None
+            self.root.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+            self.set_active_prop(None)
+            if prev:
+                self.draw_frame(prev)
+                self.set_net_state(prev)
+            return
+        if c.minimised:
+            self.restore_client(c)
+        self.active = c
+        try:
+            if c.accepts_input:
+                c.win.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+            if self.A["WM_TAKE_FOCUS"] in c.protocols:
+                self.send_protocol(c, self.A["WM_TAKE_FOCUS"])
+        except error.XError:
+            pass
+        if remember:
+            if c in self.history:
+                self.history.remove(c)
+            self.history.insert(0, c)
+        self.set_active_prop(c)
+        self.set_net_state(c)
+        if prev and prev is not c:
+            self.draw_frame(prev)
+            try:
+                self.set_net_state(prev)
+            except error.XError:
+                pass
+        self.draw_frame(c)
+        self.update_client_list()
+
+    def focus_next(self):
+        for c in self.history:
+            if not c.minimised:
+                self.raise_client(c)
+                self.focus(c)
+                return
+        self.focus(None)
+
+    def send_protocol(self, c, atom):
+        ev = xevent.ClientMessage(window=c.win, client_type=self.A["WM_PROTOCOLS"],
+                                  data=(32, [atom, X.CurrentTime, 0, 0, 0]))
+        c.win.send_event(ev, event_mask=0)
+
+    # ------------------------------------------------------------- actions
+    def close(self, c):
+        if self.A["WM_DELETE_WINDOW"] in c.protocols:
+            self.send_protocol(c, self.A["WM_DELETE_WINDOW"])
+        else:
+            c.win.kill_client()
+
+    def minimise(self, c):
+        if c.minimised:
+            return
+        c.minimised = True
+        c.frame.unmap()
+        self.set_wm_state(c, Xutil.IconicState)
+        self.set_net_state(c)
+        if self.active is c:
+            self.active = None
+            self.focus_next()
+
+    def restore_client(self, c):
+        if not c.minimised:
+            return
+        c.minimised = False
+        c.frame.map()
+        self.set_wm_state(c, Xutil.NormalState)
+        self.set_net_state(c)
+
+    def toggle_max(self, c):
+        if c.fullscreen:
+            return
+        if c.maximised:
+            c.maximised = False
+            if c.restore:
+                self.move_resize(c, *c.restore)
+        else:
+            c.restore = (c.x, c.y, c.w, c.h)
+            c.maximised = True
+            self.move_resize(c, *self.workarea)
+        self.set_net_state(c)
+
+    def set_fullscreen(self, c, on):
+        if on == c.fullscreen:
+            return
+        if on:
+            if not c.maximised:
+                c.restore = (c.x, c.y, c.w, c.h)
+            c.fullscreen = True
+            sw, sh = self.screen_size()
+            self.move_resize(c, 0, 0, sw, sh)
+            self.raise_client(c)
+        else:
+            c.fullscreen = False
+            if c.maximised:
+                self.move_resize(c, *self.workarea)
+            elif c.restore:
+                self.move_resize(c, *c.restore)
+            self.raise_client(c)
+        l, t, r, b = c.offsets()
+        c.win.change_property(self.A["_NET_FRAME_EXTENTS"], Xatom.CARDINAL, 32,
+                              [l, r, t, b])
+        self.set_net_state(c)
+
+    def close_active(self):
+        if self.active:
+            self.close(self.active)
+
+    def toggle_max_active(self):
+        if self.active:
+            self.toggle_max(self.active)
+
+    def minimise_active(self):
+        if self.active:
+            self.minimise(self.active)
+
+    def show_desktop(self):
+        visible = [c for c in self.clients.values() if not c.minimised]
+        if visible:
+            for c in visible:
+                self.minimise(c)
+        else:
+            for c in reversed(self.history):
+                self.restore_client(c)
+                self.raise_client(c)
+            self.focus_next()
+
+    def cycle_next(self):
+        candidates = list(self.history)
+        if not candidates:
+            return
+        if len(candidates) == 1:
+            self.restore_client(candidates[0])
+            self.raise_client(candidates[0])
+            self.focus(candidates[0])
+            return
+        if self.cycling is None:
+            self.root.grab_keyboard(True, X.GrabModeAsync, X.GrabModeAsync,
+                                    X.CurrentTime)
+            self.cycling = 0
+        self.cycling = (self.cycling + 1) % len(candidates)
+        c = candidates[self.cycling]
+        self.restore_client(c)
+        self.raise_client(c)
+        self.focus(c, remember=False)
+
+    def end_cycle(self):
+        self.d.ungrab_keyboard(X.CurrentTime)
+        self.cycling = None
+        if self.active:
+            self.focus(self.active)
+
+    # ---------------------------------------------------------------- drag
+    def start_drag(self, c, mode, ev, edges=""):
+        self.drag = {"c": c, "mode": mode, "edges": edges,
+                     "sx": ev.root_x, "sy": ev.root_y,
+                     "geom": (c.x, c.y, c.w, c.h)}
+        if mode == "move":
+            cursor = self.cursors["move"]
+        else:
+            key = "br" if edges in ("rb", "br") else "bl" if edges in ("lb", "bl") \
+                else edges if edges in ("l", "r", "b") else "br"
+            cursor = self.cursors[key]
+        c.frame.grab_pointer(False, X.ButtonMotionMask | X.ButtonReleaseMask
+                             | X.PointerMotionMask, X.GrabModeAsync,
+                             X.GrabModeAsync, X.NONE, cursor, X.CurrentTime)
+
+    def end_drag(self):
+        self.d.ungrab_pointer(X.CurrentTime)
+        self.drag = None
+
+    def on_motion(self, ev):
+        dr = self.drag
+        if not dr:
+            return
+        c = dr["c"]
+        dx, dy = ev.root_x - dr["sx"], ev.root_y - dr["sy"]
+        x, y, w, h = dr["geom"]
+        if dr["mode"] == "move":
+            if c.maximised and (abs(dx) > 8 or abs(dy) > 8):
+                # pull a maximised window off the top: restore it under the pointer
+                c.maximised = False
+                rw, rh = (c.restore[2], c.restore[3]) if c.restore else (w // 2, h // 2)
+                nx = ev.root_x - rw // 2
+                self.move_resize(c, nx, y, rw, rh)
+                self.set_net_state(c)
+                dr["geom"] = (nx, y, rw, rh)
+                dr["sx"], dr["sy"] = ev.root_x, ev.root_y
+                return
+            if not c.maximised:
+                self.move(c, x + dx, y + dy)
+        else:
+            e = dr["edges"]
+            nx, ny, nw, nh = x, y, w, h
+            if "r" in e:
+                nw = w + dx
+            if "b" in e:
+                nh = h + dy
+            if "l" in e:
+                nw = w - dx
+                nx = x + dx
+            l, t, r, b = c.offsets()
+            minw, minh = c.min_w + l + r, c.min_h + t + b
+            if nw < minw:
+                if "l" in e:
+                    nx -= minw - nw
+                nw = minw
+            nh = max(nh, minh)
+            c.maximised = False
+            self.move_resize(c, nx, ny, nw, nh)
+
+    # -------------------------------------------------------------- events
+    def handle(self, ev):
+        t = ev.type
+        if t == X.MapRequest:
+            c = self.clients.get(ev.window.id)
+            if c:
+                self.restore_client(c)
+                self.raise_client(c)
+                self.focus(c)
+            else:
+                self.manage(ev.window)
+        elif t == X.ConfigureRequest:
+            self.on_configure_request(ev)
+        elif t == X.UnmapNotify:
+            c = self.clients.get(ev.window.id)
+            if c:
+                if c.ignore_unmap > 0:
+                    c.ignore_unmap -= 1
+                else:
+                    self.unmanage(c)
+            elif ev.window.id in self.docks:
+                self.docks.pop(ev.window.id, None)
+                self.update_workarea()
+        elif t == X.DestroyNotify:
+            c = self.clients.get(ev.window.id)
+            if c:
+                self.unmanage(c, destroyed=True)
+            if self.docks.pop(ev.window.id, None) is not None:
+                self.update_workarea()
+            self.desktops.pop(ev.window.id, None)
+        elif t == X.PropertyNotify:
+            self.on_property(ev)
+        elif t == X.ClientMessage:
+            self.on_client_message(ev)
+        elif t == X.Expose:
+            if ev.count == 0:
+                c = self.frames.get(ev.window.id)
+                if c:
+                    self.draw_frame(c)
+        elif t == X.ButtonPress:
+            self.on_button_press(ev)
+        elif t == X.ButtonRelease:
+            self.on_button_release(ev)
+        elif t == X.MotionNotify:
+            self.on_motion(ev)
+        elif t == X.KeyPress:
+            self.on_key_press(ev)
+        elif t == X.KeyRelease:
+            self.on_key_release(ev)
+        elif t == X.ConfigureNotify:
+            if ev.window.id == self.root.id:
+                self.update_workarea()
+
+    def on_configure_request(self, ev):
+        c = self.clients.get(ev.window.id)
+        m = ev.value_mask
+        if c:
+            if c.fullscreen or c.maximised:
+                self.send_configure(c)
+                return
+            l, t, r, b = c.offsets()
+            x, y, w, h = c.x, c.y, c.w, c.h
+            if m & X.CWWidth:
+                w = ev.width + l + r
+            if m & X.CWHeight:
+                h = ev.height + t + b
+            if m & X.CWX:
+                x = ev.x - l
+            if m & X.CWY:
+                y = ev.y - t
+            self.move_resize(c, x, y, w, h)
+            if m & X.CWStackMode and ev.stack_mode == X.Above:
+                self.raise_client(c)
+            return
+        kw = {}
+        if m & X.CWX:
+            kw["x"] = ev.x
+        if m & X.CWY:
+            kw["y"] = ev.y
+        if m & X.CWWidth:
+            kw["width"] = ev.width
+        if m & X.CWHeight:
+            kw["height"] = ev.height
+        if m & X.CWBorderWidth:
+            kw["border_width"] = ev.border_width
+        if m & X.CWStackMode:
+            kw["stack_mode"] = ev.stack_mode
+            if m & X.CWSibling and ev.above:
+                kw["sibling"] = ev.above
+        if kw:
+            ev.window.configure(**kw)
+
+    def on_property(self, ev):
+        A = self.A
+        if ev.window.id in self.docks:
+            if ev.atom in (A["_NET_WM_STRUT"], A["_NET_WM_STRUT_PARTIAL"]):
+                self.update_workarea()
+            return
+        c = self.clients.get(ev.window.id)
+        if not c:
+            return
+        if ev.atom in (A["_NET_WM_NAME"], Xatom.WM_NAME):
+            c.title = self.get_title(c.win)
+            self.draw_frame(c)
+        elif ev.atom == A["WM_PROTOCOLS"]:
+            try:
+                c.protocols = list(c.win.get_wm_protocols() or [])
+            except error.XError:
+                pass
+
+    def on_client_message(self, ev):
+        A = self.A
+        ct = ev.client_type
+        data = ev.data[1]
+        c = self.clients.get(ev.window.id)
+        if ct == A["_NET_ACTIVE_WINDOW"] and c:
+            self.restore_client(c)
+            self.raise_client(c)
+            self.focus(c)
+        elif ct == A["_NET_CLOSE_WINDOW"] and c:
+            self.close(c)
+        elif ct == A["WM_CHANGE_STATE"] and c and data[0] == Xutil.IconicState:
+            self.minimise(c)
+        elif ct == A["_NET_WM_STATE"] and c:
+            action = data[0]
+            for prop in (data[1], data[2]):
+                if not prop:
+                    continue
+                if prop == A["_NET_WM_STATE_FULLSCREEN"]:
+                    on = {0: False, 1: True, 2: not c.fullscreen}.get(action, False)
+                    self.set_fullscreen(c, on)
+                elif prop in (A["_NET_WM_STATE_MAXIMIZED_VERT"],
+                              A["_NET_WM_STATE_MAXIMIZED_HORZ"]):
+                    want = {0: False, 1: True, 2: not c.maximised}.get(action, False)
+                    if want != c.maximised:
+                        self.toggle_max(c)
+                    break  # vert + horz arrive together; handle once
+                elif prop == A["_NET_WM_STATE_HIDDEN"] and action in (1, 2):
+                    self.minimise(c)
+
+    def on_button_press(self, ev):
+        wid = ev.window.id
+        # Click on an application window (sync grab): focus, then pass it on
+        c = self.clients.get(wid)
+        if c:
+            try:
+                if c is not self.active:
+                    self.raise_client(c)
+                    self.focus(c)
+                else:
+                    self.raise_client(c)
+            finally:
+                self.d.allow_events(X.ReplayPointer, ev.time)
+            return
+        if wid in self.desktops:
+            try:
+                self.focus(None)
+                ev.window.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+            finally:
+                self.d.allow_events(X.ReplayPointer, ev.time)
+            return
+
+        c = self.frames.get(wid)
+        if not c:
+            return
+        self.raise_client(c)
+        self.focus(c)
+
+        if ev.state & X.Mod1Mask:
+            if ev.detail == 1:
+                self.start_drag(c, "move", ev)
+            elif ev.detail == 3:
+                self.start_drag(c, "resize", ev, "rb")
+            return
+
+        ex, ey = ev.event_x, ev.event_y
+        if ev.detail != 1:
+            return
+        if ey < TITLE and c.deco:
+            b = self.button_at(c, ex, ey)
+            if b:
+                self.pressed_button = (c, b)
+                return
+            last_c, last_t = self.last_click
+            now = time.monotonic()
+            if last_c is c and now - last_t < DOUBLE_CLICK:
+                self.last_click = (None, 0.0)
+                self.toggle_max(c)
+                return
+            self.last_click = (c, now)
+            self.start_drag(c, "move", ev)
+            return
+        # border: resize
+        edges = ""
+        if ex < BORDER:
+            edges += "l"
+        if ex >= c.w - BORDER:
+            edges += "r"
+        if ey >= c.h - BORDER:
+            edges += "b"
+            if ex < 24 and "l" not in edges:
+                edges += "l"
+            if ex > c.w - 24 and "r" not in edges:
+                edges += "r"
+        elif ey > c.h - 24 and ("l" in edges or "r" in edges):
+            edges += "b"
+        if edges:
+            self.start_drag(c, "resize", ev, edges)
+
+    def on_button_release(self, ev):
+        if self.drag:
+            c = self.drag["c"]
+            mode = self.drag["mode"]
+            self.end_drag()
+            if mode == "move" and ev.root_y <= 1 and not c.maximised:
+                # dropped on the top edge: maximise
+                back = (c.x, max(c.y, self.workarea[1] + 30), c.w, c.h)
+                self.toggle_max(c)
+                c.restore = back
+            return
+        if self.pressed_button:
+            c, b = self.pressed_button
+            self.pressed_button = None
+            if ev.window.id != c.frame.id or c.win.id not in self.clients:
+                return
+            if self.button_at(c, ev.event_x, ev.event_y) != b:
+                return
+            if b == "close":
+                self.close(c)
+            elif b == "max":
+                self.toggle_max(c)
+            elif b == "min":
+                self.minimise(c)
+
+    def clean_mods(self, state):
+        return state & (X.ShiftMask | X.ControlMask | X.Mod1Mask | X.Mod4Mask)
+
+    def on_key_press(self, ev):
+        code = ev.detail
+        if code in (self.kc["Super_L"], self.kc["Super_R"]):
+            self.super_alone = True
+            return
+        self.super_alone = False
+        if self.cycling is not None:
+            if code == self.kc["Tab"]:
+                self.cycle_next()
+            elif code == self.kc["Escape"]:
+                self.end_cycle()
+            return
+        action = self.bindings.get((self.clean_mods(ev.state), code))
+        if action:
+            action()
+
+    def on_key_release(self, ev):
+        code = ev.detail
+        if code in (self.kc["Super_L"], self.kc["Super_R"]):
+            if self.super_alone:
+                spawn(LAUNCHER)
+            self.super_alone = False
+        elif self.cycling is not None and code in (self.kc["Alt_L"], self.kc["Alt_R"]):
+            self.end_cycle()
+
+    # ---------------------------------------------------------------- loop
+    def run(self):
+        signal.signal(signal.SIGCHLD, signal.SIG_IGN)
+        log("Keystone WM running")
+        d = self.d
+        while True:
+            try:
+                ev = d.next_event()
+                if ev.type == X.MotionNotify:
+                    # only act on the latest motion event
+                    nxt = None
+                    while d.pending_events():
+                        n = d.next_event()
+                        if n.type == X.MotionNotify:
+                            ev = n
+                        else:
+                            nxt = n
+                            break
+                    self.handle(ev)
+                    if nxt is not None:
+                        self.handle(nxt)
+                    continue
+                self.handle(ev)
+            except error.ConnectionClosedError:
+                log("display closed")
+                return
+            except error.XError as e:
+                log("X error (ignored):", e)
+            except Exception as e:  # keep the desktop alive no matter what
+                import traceback
+                traceback.print_exc()
+                log("error (ignored):", e)
+
+
+if __name__ == "__main__":
+    os.environ.setdefault("DISPLAY", ":0")
+    WM().run()

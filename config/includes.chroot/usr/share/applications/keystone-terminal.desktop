@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Comment=Keystone Terminal
+Exec=keystone-terminal
+Icon=utilities-terminal-symbolic
+Categories=System;TerminalEmulator;

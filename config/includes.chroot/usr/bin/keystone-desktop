@@ -1,0 +1,212 @@
+#!/usr/bin/env python3
+"""Keystone Desktop - the wallpaper and desktop shortcuts.
+
+The wallpaper is drawn live (no image files): a dusk gradient with the
+Keystone arch. Right-click the desktop to change the colour style.
+"""
+import configparser
+import math
+import os
+import subprocess
+import sys
+
+import cairo
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gtk  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/keystone")
+import brand  # noqa: E402
+
+CONFIG = os.path.expanduser("~/.config/keystone/desktop.ini")
+
+# name: (top colour, bottom colour, glow colour)
+STYLES = {
+    "Dusk": ((0.090, 0.098, 0.133), (0.031, 0.035, 0.051), (0.949, 0.647, 0.255)),
+    "Ember": ((0.160, 0.075, 0.060), (0.040, 0.020, 0.025), (0.980, 0.450, 0.200)),
+    "Moss": ((0.060, 0.120, 0.100), (0.020, 0.040, 0.035), (0.600, 0.820, 0.450)),
+    "Tide": ((0.050, 0.100, 0.160), (0.015, 0.030, 0.055), (0.400, 0.750, 0.950)),
+}
+
+SHORTCUTS = [
+    ("Web", "web-browser-symbolic", ["firefox-esr"]),
+    ("Files", "folder-symbolic", ["pcmanfm"]),
+    ("Terminal", "utilities-terminal-symbolic", ["keystone-terminal"]),
+    ("About", "help-about-symbolic", ["keystone-about"]),
+]
+
+CSS = b"""
+#desktop button.shortcut {
+  background-image: none; background-color: transparent; border: none;
+  box-shadow: none; color: #e8e6e3; padding: 8px; border-radius: 10px;
+  text-shadow: 0 1px 2px rgba(0,0,0,0.8);
+}
+#desktop button.shortcut:hover { background-color: rgba(255,255,255,0.08); }
+#desktop button.shortcut image { color: #e8e6e3; }
+"""
+
+
+def spawn(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def load_style():
+    cp = configparser.ConfigParser()
+    cp.read(CONFIG)
+    name = cp.get("desktop", "style", fallback="Dusk")
+    return name if name in STYLES else "Dusk"
+
+
+def save_style(name):
+    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+    cp = configparser.ConfigParser()
+    cp["desktop"] = {"style": name}
+    with open(CONFIG, "w") as f:
+        cp.write(f)
+
+
+class Desktop(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="Keystone Desktop")
+        self.set_name("desktop")
+        self.set_type_hint(Gdk.WindowTypeHint.DESKTOP)
+        self.set_decorated(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.style_name = load_style()
+
+        overlay = Gtk.Overlay()
+        self.add(overlay)
+
+        self.canvas = Gtk.DrawingArea()
+        self.canvas.connect("draw", self.on_draw)
+        self.canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.canvas.connect("button-press-event", self.on_press)
+        overlay.add(self.canvas)
+
+        icons = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        icons.set_halign(Gtk.Align.START)
+        icons.set_valign(Gtk.Align.START)
+        icons.set_margin_start(18)
+        icons.set_margin_top(18)
+        for label, icon, cmd in SHORTCUTS:
+            b = Gtk.Button()
+            b.get_style_context().add_class("shortcut")
+            v = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            img = Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.DIALOG)
+            img.set_pixel_size(40)
+            v.pack_start(img, False, False, 0)
+            v.pack_start(Gtk.Label(label=label), False, False, 0)
+            b.add(v)
+            b.set_size_request(84, -1)
+            b.connect("clicked", lambda _b, c=cmd: spawn(c))
+            icons.pack_start(b, False, False, 0)
+        overlay.add_overlay(icons)
+
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        self.place()
+        Gdk.Screen.get_default().connect("size-changed", lambda *_: self.place())
+
+    def place(self):
+        disp = Gdk.Display.get_default()
+        mon = disp.get_primary_monitor() or disp.get_monitor(0)
+        g = mon.get_geometry()
+        self.move(g.x, g.y)
+        self.set_size_request(g.width, g.height)
+        self.resize(g.width, g.height)
+
+    def on_draw(self, widget, cr):
+        a = widget.get_allocation()
+        w, h = a.width, a.height
+        top, bottom, glow = STYLES[self.style_name]
+
+        grad = cairo.LinearGradient(0, 0, 0, h)
+        grad.add_color_stop_rgb(0, *top)
+        grad.add_color_stop_rgb(1, *bottom)
+        cr.set_source(grad)
+        cr.paint()
+
+        cx, cy = w / 2, h * 0.56
+        size = min(w, h) * 0.20
+
+        # soft glow behind the keystone
+        rg = cairo.RadialGradient(cx, cy - size, 0, cx, cy - size, size * 2.4)
+        rg.add_color_stop_rgba(0, glow[0], glow[1], glow[2], 0.16)
+        rg.add_color_stop_rgba(1, glow[0], glow[1], glow[2], 0.0)
+        cr.set_source(rg)
+        cr.paint()
+
+        # faint ground line
+        cr.set_source_rgba(1, 1, 1, 0.05)
+        cr.set_line_width(1)
+        cr.move_to(cx - size * 2.2, cy + 0.5)
+        cr.line_to(cx + size * 2.2, cy + 0.5)
+        cr.stroke()
+
+        brand.draw_arch(cr, cx, cy, size, keystone=False, alpha=0.35)
+        brand.draw_arch(cr, cx, cy, size, stones=False, alpha=0.9, key_colour=glow)
+
+        # wordmark
+        cr.select_font_face("DejaVu Sans", 0, 1)
+        cr.set_font_size(max(14, size * 0.16))
+        text = "K E Y S T O N E"
+        ext = cr.text_extents(text)
+        cr.set_source_rgba(0.91, 0.90, 0.89, 0.55)
+        cr.move_to(cx - ext.width / 2 - ext.x_bearing, cy + size * 0.35)
+        cr.show_text(text)
+
+    def on_press(self, widget, ev):
+        if ev.button != 3:
+            return False
+        menu = Gtk.Menu()
+        for label, cmd in (("Open Terminal", ["keystone-terminal"]),
+                           ("Open Files", ["pcmanfm"]),
+                           ("Web Browser", ["firefox-esr"])):
+            item = Gtk.MenuItem(label=label)
+            item.connect("activate", lambda _i, c=cmd: spawn(c))
+            menu.append(item)
+        menu.append(Gtk.SeparatorMenuItem())
+        style_item = Gtk.MenuItem(label="Desktop style")
+        sub = Gtk.Menu()
+        group = None
+        for name in STYLES:
+            ri = Gtk.RadioMenuItem.new_with_label_from_widget(group, name)
+            group = group or ri
+            ri.set_active(name == self.style_name)
+            ri.connect("toggled", self.on_style, name)
+            sub.append(ri)
+        style_item.set_submenu(sub)
+        menu.append(style_item)
+        about = Gtk.MenuItem(label="About Keystone")
+        about.connect("activate", lambda *_: spawn(["keystone-about"]))
+        menu.append(about)
+        menu.show_all()
+        menu.popup_at_pointer(ev)
+        return True
+
+    def on_style(self, item, name):
+        if item.get_active() and name != self.style_name:
+            self.style_name = name
+            save_style(name)
+            self.canvas.queue_draw()
+
+
+def main():
+    win = Desktop()
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

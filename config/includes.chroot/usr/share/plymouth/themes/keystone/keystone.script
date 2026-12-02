@@ -1,0 +1,33 @@
+// Keystone boot splash: the stone arch, with the keystone gently pulsing.
+
+Window.SetBackgroundTopColor(0.078, 0.086, 0.110);
+Window.SetBackgroundBottomColor(0.035, 0.039, 0.055);
+
+cx = Window.GetX() + Window.GetWidth() / 2;
+cy = Window.GetY() + Window.GetHeight() / 2;
+
+arch_img = Image("arch.png");
+key_img = Image("keystone.png");
+
+arch = Sprite(arch_img);
+arch.SetX(cx - arch_img.GetWidth() / 2);
+arch.SetY(cy - arch_img.GetHeight() / 2 - 40);
+arch.SetZ(1);
+
+key = Sprite(key_img);
+key.SetX(cx - key_img.GetWidth() / 2);
+key.SetY(cy - key_img.GetHeight() / 2 - 40);
+key.SetZ(2);
+
+title_img = Image.Text("K E Y S T O N E", 0.91, 0.90, 0.89, 1, "Sans Bold 18");
+title = Sprite(title_img);
+title.SetX(cx - title_img.GetWidth() / 2);
+title.SetY(cy + 60);
+title.SetZ(3);
+
+t = 0;
+fun refresh_callback() {
+  t++;
+  key.SetOpacity(0.55 + 0.45 * Math.Sin(t / 14));
+}
+Plymouth.SetRefreshFunction(refresh_callback);
