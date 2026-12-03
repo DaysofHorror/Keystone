@@ -10,6 +10,11 @@ grub2-common
 efibootmgr
 dosfstools
 os-prober
+squashfs-tools
+parted
+e2fsprogs
+ntfs-3g
+cryptsetup
 user-setup
 systemd-sysv
 libpam-systemd
