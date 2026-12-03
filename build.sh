@@ -27,7 +27,7 @@ lb config \
   --iso-application "Keystone" \
   --iso-publisher "Bedroom Code Studios" \
   --iso-volume "KEYSTONE" \
-  --bootappend-live "boot=live components quiet splash live-config.username=keystone live-config.user-fullname=Chris live-config.hostname=keystone live-config.locales=en_GB.UTF-8 live-config.keyboard-layouts=gb live-config.timezone=Europe/London"
+  --bootappend-live "boot=live components live-media-timeout=20 quiet splash live-config.username=keystone live-config.user-fullname=Chris live-config.hostname=keystone live-config.locales=en_GB.UTF-8 live-config.keyboard-layouts=gb live-config.timezone=Europe/London"
 
 lb build
 
