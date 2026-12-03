@@ -36,10 +36,12 @@ open(p, "w").write(s + "\n")
 # isolinux (BIOS) menu labels
 for name in os.listdir(os.path.join(BL, "syslinux_common")):
     p = os.path.join(BL, "syslinux_common", name)
-    s = open(p).read()
-    s2 = s.replace("Live system", "Start Keystone").replace("Debian GNU/Linux", "Keystone")
-    if s2 != s:
-        open(p, "w").write(s2)
+    if not os.path.isfile(p):
+        continue
+    b = open(p, "rb").read()
+    b2 = b.replace(b"Live system", b"Start Keystone").replace(b"Debian GNU/Linux", b"Keystone")
+    if b2 != b:
+        open(p, "wb").write(b2)
 
 # isolinux splash: our landscape, embedded in the SVG live-build converts
 surf = cairo.ImageSurface(cairo.FORMAT_RGB24, 640, 480)
