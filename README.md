@@ -14,6 +14,10 @@ launcher, desktop, terminal, boot splash and branding.
 | **Dock** (`keystone-dock`) | Floating glass dock with pinned apps, open apps and the Apps grid |
 | **Apps menu** (`keystone-launcher`) | Glass panel with categories and search. Opens with the Super key |
 | **Settings** (`keystone-settings`) | Appearance, dock apps and size, effects, Wi-Fi, sound, display resolution, keyboard layout, about. Saved in `~/.config/keystone/settings.ini` |
+| **Login & lock screen** (`keystone-greeter`) | LightDM greeter with the landscape, clock and a glass login card; also the lock screen (Super+L, lid, idle) |
+| **Notifications** (`keystone-notify`) | Pop-ups top-right; volume and brightness keys show a level bar (`keystone-osd`) |
+| **Updater** (`keystone-update`, Settings > Updates) | Installs the latest Keystone from GitHub, plus Debian security updates |
+| **Boot menus** | Keystone GRUB theme on the USB stick and on installed systems |
 | **Terminal** (`keystone-terminal`) | Our own terminal app |
 | **About** (`keystone-about`) | Version and system info |
 | **Effects** | picom: shadows, rounded corners, fades, frosted glass (`/etc/xdg/picom.conf`) |

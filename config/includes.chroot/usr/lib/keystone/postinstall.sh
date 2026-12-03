@@ -3,15 +3,15 @@
 set -e
 
 # Log the new user straight into the desktop if they ticked
-# "Log in automatically"; otherwise show a login prompt.
+# "Log in automatically"; otherwise show the Keystone login screen.
 U=$(getent passwd 1000 | cut -d: -f1)
-DIR=/etc/systemd/system/getty@tty1.service.d
-mkdir -p "$DIR"
+rm -f /etc/systemd/system/getty@tty1.service.d/autologin.conf
+mkdir -p /etc/lightdm/lightdm.conf.d
 if [ -n "$U" ] && id -nG "$U" 2>/dev/null | grep -qw autologin; then
-  printf '[Service]\nExecStart=\nExecStart=-/sbin/agetty --autologin %s --noclear %%I $TERM\n' "$U" \
-    > "$DIR/autologin.conf"
+  printf '[Seat:*]\nautologin-user=%s\nautologin-user-timeout=0\n' "$U" \
+    > /etc/lightdm/lightdm.conf.d/60-keystone-autologin.conf
 else
-  rm -f "$DIR/autologin.conf"
+  rm -f /etc/lightdm/lightdm.conf.d/60-keystone-autologin.conf
 fi
 
 # The installer isn't needed on an installed system

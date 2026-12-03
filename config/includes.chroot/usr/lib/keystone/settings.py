@@ -33,6 +33,8 @@ DEFAULTS = {
     "fades": True,
     "keyboard": "gb",
     "display_mode": "",
+    "lock_idle": 10,
+    "github_token_set": False,
 }
 
 _cache = {"mtime": None, "data": None}

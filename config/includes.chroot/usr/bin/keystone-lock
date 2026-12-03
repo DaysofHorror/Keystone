@@ -1,0 +1,6 @@
+#!/bin/sh
+# Lock the screen: LightDM shows the Keystone login screen in lock mode.
+if [ -n "$XDG_SEAT_PATH" ] && command -v dm-tool >/dev/null 2>&1; then
+  exec dm-tool lock
+fi
+exec /usr/bin/keystone-osd message "Can't lock" "Locking needs the Keystone login screen."

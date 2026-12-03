@@ -211,11 +211,18 @@ class WM:
         self.set_active_prop(None)
 
     def _keys(self):
+        try:
+            XK.load_keysym_group("xf86")
+        except Exception:
+            pass
+
         def kc(name):
             return self.d.keysym_to_keycode(XK.string_to_keysym(name))
         self.kc = {n: kc(n) for n in
                    ("F4", "Tab", "t", "Super_L", "Super_R", "Up", "Down",
-                    "d", "e", "Alt_L", "Alt_R", "Escape")}
+                    "d", "e", "l", "Alt_L", "Alt_R", "Escape",
+                    "XF86AudioRaiseVolume", "XF86AudioLowerVolume", "XF86AudioMute",
+                    "XF86AudioMicMute", "XF86MonBrightnessUp", "XF86MonBrightnessDown")}
         M1, M4, C = X.Mod1Mask, X.Mod4Mask, X.ControlMask
         self.bindings = {
             (M1, self.kc["F4"]): self.close_active,
@@ -225,7 +232,15 @@ class WM:
             (M4, self.kc["Down"]): self.minimise_active,
             (M4, self.kc["d"]): self.show_desktop,
             (M4, self.kc["e"]): lambda: spawn(FILES),
+            (M4, self.kc["l"]): lambda: spawn(["keystone-lock"]),
+            (0, self.kc["XF86AudioRaiseVolume"]): lambda: spawn(["keystone-osd", "volume", "up"]),
+            (0, self.kc["XF86AudioLowerVolume"]): lambda: spawn(["keystone-osd", "volume", "down"]),
+            (0, self.kc["XF86AudioMute"]): lambda: spawn(["keystone-osd", "volume", "mute"]),
+            (0, self.kc["XF86AudioMicMute"]): lambda: spawn(["keystone-osd", "mic", "mute"]),
+            (0, self.kc["XF86MonBrightnessUp"]): lambda: spawn(["keystone-osd", "brightness", "up"]),
+            (0, self.kc["XF86MonBrightnessDown"]): lambda: spawn(["keystone-osd", "brightness", "down"]),
         }
+        self.bindings = {k: v for k, v in self.bindings.items() if k[1]}
         grabs = list(self.bindings.keys())
         grabs += [(0, self.kc["Super_L"]), (0, self.kc["Super_R"])]
         for mods, code in grabs:

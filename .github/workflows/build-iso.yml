@@ -19,7 +19,7 @@ jobs:
       - name: Install build tools
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends live-build debootstrap ca-certificates git xorriso squashfs-tools mtools dosfstools grub-efi-amd64-bin grub-pc-bin syslinux isolinux syslinux-common
+          apt-get install -y --no-install-recommends live-build debootstrap ca-certificates git xorriso squashfs-tools mtools dosfstools grub-efi-amd64-bin grub-pc-bin syslinux isolinux syslinux-common python3-cairo fonts-inter grub-common fonts-dejavu-core
 
       - uses: actions/checkout@v4
 

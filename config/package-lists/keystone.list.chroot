@@ -39,6 +39,12 @@ xserver-xorg
 xserver-xorg-video-all
 xserver-xorg-input-all
 xinit
+lightdm
+gir1.2-lightdm-1
+lightdm-gtk-greeter
+xss-lock
+brightnessctl
+ca-certificates
 xauth
 libgl1-mesa-dri
 x11-xserver-utils

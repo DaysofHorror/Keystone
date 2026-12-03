@@ -37,7 +37,9 @@ def monitor_geometry():
 
 
 POWER_ACTIONS = (
-    ("Restart desktop", ["pkill", "-f", "keystone-wm"]),
+    ("Lock", ["keystone-lock"]),
+    ("Sleep", ["systemctl", "suspend"]),
+    ("Log out", ["pkill", "-f", "/usr/bin/keystone-wm"]),
     ("Restart", ["systemctl", "reboot"]),
     ("Shut down", ["systemctl", "poweroff"]),
 )

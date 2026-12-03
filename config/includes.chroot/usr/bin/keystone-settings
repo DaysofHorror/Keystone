@@ -3,7 +3,8 @@
 
   keystone-settings                open Settings
   keystone-settings --page wifi    open on a page (appearance, dock, effects,
-                                   wifi, sound, display, keyboard, about)
+                                   wifi, sound, display, keyboard, login,
+                                   updates, about)
   keystone-settings --apply        apply saved keyboard and display settings
                                    (run by the session at login, no window)
 """
@@ -815,6 +816,387 @@ class AboutPage(Page):
         self.add(credit)
 
 
+
+# ------------------------------------------------------------ admin helpers
+def ask_password(window, why):
+    dlg = Gtk.Dialog(title="Password needed", transient_for=window, modal=True)
+    dlg.get_style_context().add_class("settings")
+    dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+    ok = dlg.add_button("OK", Gtk.ResponseType.OK)
+    ok.get_style_context().add_class("accent")
+    dlg.set_default_response(Gtk.ResponseType.OK)
+    area = dlg.get_content_area()
+    area.set_spacing(10)
+    for side in ("top", "bottom", "start", "end"):
+        getattr(area, f"set_margin_{side}")(18)
+    area.pack_start(label(why, wrap=True), False, False, 0)
+    area.pack_start(label("Type your password (the one you use to log in).", "sub",
+                          wrap=True), False, False, 0)
+    entry = Gtk.Entry()
+    entry.set_visibility(False)
+    entry.set_activates_default(True)
+    area.pack_start(entry, False, False, 0)
+    dlg.show_all()
+    resp = dlg.run()
+    pw = entry.get_text()
+    dlg.destroy()
+    return pw if resp == Gtk.ResponseType.OK and pw else None
+
+
+def run_as_admin(cmd, password, on_line, on_done):
+    """Run cmd with sudo, feeding the password; stream output lines."""
+    def work():
+        try:
+            p = subprocess.Popen(["sudo", "-S", "-p", ""] + cmd, stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                 text=True, bufsize=1)
+        except OSError as e:
+            GLib.idle_add(on_line, str(e))
+            GLib.idle_add(on_done, 1)
+            return
+        try:
+            p.stdin.write(password + "\n")
+            p.stdin.close()
+        except OSError:
+            pass
+        bad = False
+        for line in p.stdout:
+            if "incorrect password" in line or "Sorry, try again" in line:
+                bad = True
+                line = "That password wasn't right."
+            GLib.idle_add(on_line, line.rstrip("\n"))
+        rc = p.wait()
+        GLib.idle_add(on_done, 2 if bad else rc)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def uk_date(iso):
+    m = re.match(r"(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)", iso or "")
+    if not m:
+        return iso or "unknown"
+    y, mo, d, hh, mm = m.groups()
+    return f"{int(d)}/{int(mo)}/{y[2:]} {hh}:{mm}"
+
+
+# ------------------------------------------------------------------- Updates
+REPO = "DaysofHorror/keystone"
+TOKEN_FILE = os.path.join(cfg.DIR, "github-token")
+
+
+def build_info():
+    info = {}
+    try:
+        for line in open("/usr/share/keystone/build-info"):
+            if "=" in line:
+                k, v = line.strip().split("=", 1)
+                info[k] = v
+    except OSError:
+        pass
+    return info
+
+
+def github_request(url):
+    import urllib.request
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "keystone-updater"}
+    try:
+        token = open(TOKEN_FILE).read().strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    except OSError:
+        pass
+    return urllib.request.Request(url, headers=headers)
+
+
+class UpdatesPage(Page):
+    def __init__(self, window):
+        super().__init__("Updates")
+        self.window = window
+        self.latest = None
+        info = build_info()
+
+        self.heading("This computer")
+        c = card()
+        self.version_label = label(info.get("version", "0.1"), "dim")
+        c.add(setting_row("Keystone version", None, self.version_label))
+        commit = info.get("commit", "")
+        self.build_label = label(
+            (commit[:7] + "  ·  " + uk_date(info.get("date"))) if commit and commit != "unknown"
+            else "Not recorded (installed before updates existed)", "dim")
+        c.add(setting_row("Installed build", None, self.build_label))
+        self.add(c)
+
+        self.heading("Keystone updates")
+        self.status = label("Check for new Keystone features and fixes from your GitHub.",
+                            "dim", wrap=True)
+        self.add(self.status)
+        row = Gtk.Box(spacing=10)
+        row.set_margin_top(6)
+        check = Gtk.Button(label="Check for updates")
+        check.get_style_context().add_class("accent")
+        check.connect("clicked", self.on_check)
+        self.install = Gtk.Button(label="Install update")
+        self.install.set_sensitive(False)
+        self.install.connect("clicked", self.on_install)
+        self.spinner = Gtk.Spinner()
+        row.pack_start(check, False, False, 0)
+        row.pack_start(self.install, False, False, 0)
+        row.pack_start(self.spinner, False, False, 0)
+        self.add(row)
+
+        self.heading("Debian updates")
+        self.add(label("Security fixes and new versions of Firefox and the other apps "
+                       "Keystone is built on.", "dim", wrap=True))
+        deb = Gtk.Button(label="Update apps and security fixes")
+        deb.set_halign(Gtk.Align.START)
+        deb.set_margin_top(6)
+        deb.connect("clicked", self.on_debian)
+        self.add(deb)
+
+        self.heading("Progress")
+        self.log = Gtk.TextView()
+        self.log.set_editable(False)
+        self.log.set_monospace(True)
+        self.log.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.log.get_buffer().set_text("")
+        sc = Gtk.ScrolledWindow()
+        sc.set_min_content_height(180)
+        sc.add(self.log)
+        sc.get_style_context().add_class("card")
+        self.add(sc)
+        self.logout = Gtk.Button(label="Log out to finish")
+        self.logout.get_style_context().add_class("accent")
+        self.logout.set_halign(Gtk.Align.START)
+        self.logout.set_no_show_all(True)
+        self.logout.connect("clicked", lambda *_: spawn(["pkill", "-f", "/usr/bin/keystone-wm"]))
+        self.add(self.logout)
+
+        self.heading("GitHub access")
+        self.add(label("Only needed while your keystone repository is private: paste a GitHub "
+                       "token with read-only access to it. It's saved only on this computer.",
+                       "dim", wrap=True))
+        trow = Gtk.Box(spacing=10)
+        trow.set_margin_top(6)
+        self.token = Gtk.Entry()
+        self.token.set_visibility(False)
+        self.token.set_placeholder_text("github_pat_…")
+        self.token.set_hexpand(True)
+        if os.path.exists(TOKEN_FILE):
+            self.token.set_placeholder_text("Token saved (paste a new one to replace it)")
+        save = Gtk.Button(label="Save token")
+        save.connect("clicked", self.on_save_token)
+        trow.pack_start(self.token, True, True, 0)
+        trow.pack_start(save, False, False, 0)
+        self.add(trow)
+
+    def log_line(self, text):
+        buf = self.log.get_buffer()
+        buf.insert(buf.get_end_iter(), text + "\n")
+        self.log.scroll_to_iter(buf.get_end_iter(), 0, False, 0, 0)
+        return False
+
+    def on_save_token(self, *_):
+        tok = self.token.get_text().strip()
+        if not tok:
+            return
+        os.makedirs(cfg.DIR, exist_ok=True)
+        with open(TOKEN_FILE, "w") as f:
+            f.write(tok + "\n")
+        os.chmod(TOKEN_FILE, 0o600)
+        self.token.set_text("")
+        self.token.set_placeholder_text("Token saved (paste a new one to replace it)")
+        self.status.set_text("Token saved. Press Check for updates.")
+
+    def on_check(self, *_):
+        self.spinner.start()
+        self.status.set_text("Checking GitHub…")
+        self.install.set_sensitive(False)
+
+        def work():
+            import json
+            import urllib.error
+            import urllib.request
+            try:
+                req = github_request(f"https://api.github.com/repos/{REPO}/commits/main")
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    data = json.load(r)
+                result = ("ok", data)
+            except urllib.error.HTTPError as e:
+                result = ("http", e.code)
+            except Exception as e:  # no internet, certificates, etc.
+                result = ("net", str(e))
+            GLib.idle_add(self.checked, result)
+        threading.Thread(target=work, daemon=True).start()
+
+    def checked(self, result):
+        self.spinner.stop()
+        kind, data = result
+        if kind == "http" and data in (401, 403, 404):
+            self.status.set_text("Can't see the keystone repository. It's private, so either "
+                                 "make it public on GitHub or save a token below.")
+            return False
+        if kind != "ok":
+            self.status.set_text(f"Couldn't reach GitHub. Check the internet connection. ({data})")
+            return False
+        sha = data.get("sha", "")
+        msg = (data.get("commit", {}).get("message", "") or "").splitlines()[0]
+        when = uk_date(data.get("commit", {}).get("committer", {}).get("date", ""))
+        installed = build_info().get("commit", "")
+        self.latest = sha
+        if sha and sha == installed:
+            self.status.set_text(f"You're up to date. (Latest: “{msg}”, {when})")
+        else:
+            self.status.set_text(f"Update available: “{msg}” ({when}). Press Install update.")
+            self.install.set_sensitive(True)
+        return False
+
+    def on_install(self, *_):
+        if not self.latest:
+            return
+        pw = ask_password(self.window, "Installing a Keystone update needs your password.")
+        if not pw:
+            return
+        self.install.set_sensitive(False)
+        self.spinner.start()
+        self.log.get_buffer().set_text("")
+        self.log_line("Downloading the update…")
+        sha = self.latest
+        path = os.path.join(GLib.get_tmp_dir(), f"keystone-{sha[:7]}.tar.gz")
+
+        def work():
+            import urllib.request
+            try:
+                req = github_request(f"https://api.github.com/repos/{REPO}/tarball/{sha}")
+                with urllib.request.urlopen(req, timeout=120) as r, open(path, "wb") as f:
+                    shutil_copy(r, f)
+                ok = True
+                err = ""
+            except Exception as e:
+                ok, err = False, str(e)
+            GLib.idle_add(self.downloaded, ok, err, path, sha, pw)
+        threading.Thread(target=work, daemon=True).start()
+
+    def downloaded(self, ok, err, path, sha, pw):
+        if not ok:
+            self.spinner.stop()
+            self.log_line(f"Download failed: {err}")
+            self.install.set_sensitive(True)
+            return False
+        self.log_line("Installing…")
+        run_as_admin(["/usr/bin/keystone-update", "--apply", path, "--commit", sha], pw,
+                     self.log_line, self.installed)
+        return False
+
+    def installed(self, rc):
+        self.spinner.stop()
+        if rc == 0:
+            info = build_info()
+            self.build_label.set_text(info.get("commit", "")[:7] + "  ·  " +
+                                      uk_date(info.get("date")))
+            self.version_label.set_text(info.get("version", "0.1"))
+            self.status.set_text("Update installed. Log out to start using it.")
+            self.logout.show()
+        else:
+            self.status.set_text("The update didn't finish. See Progress for details.")
+            self.install.set_sensitive(True)
+        return False
+
+    def on_debian(self, *_):
+        pw = ask_password(self.window, "Updating apps and security fixes needs your password.")
+        if not pw:
+            return
+        self.spinner.start()
+        self.log.get_buffer().set_text("")
+        self.log_line("Updating Debian apps and security fixes…")
+        run_as_admin(["sh", "-c", "apt-get update && DEBIAN_FRONTEND=noninteractive "
+                      "apt-get -y upgrade && echo 'All up to date.'"],
+                     pw, self.log_line, lambda rc: (self.spinner.stop(), False)[1])
+
+
+def shutil_copy(src, dst):
+    while True:
+        chunk = src.read(65536)
+        if not chunk:
+            break
+        dst.write(chunk)
+
+
+# -------------------------------------------------------------- Login & lock
+AUTOLOGIN_CONF = "/etc/lightdm/lightdm.conf.d/60-keystone-autologin.conf"
+LOCK_CHOICES = [(0, "Never"), (5, "5 minutes"), (10, "10 minutes"), (15, "15 minutes"),
+                (30, "30 minutes"), (60, "1 hour")]
+
+
+class LoginPage(Page):
+    def __init__(self, window):
+        super().__init__("Login & Lock")
+        self.window = window
+        self.updating = False
+        data = cfg.load()
+        me = os.environ.get("USER", "")
+        auto = False
+        try:
+            auto = f"autologin-user={me}" in open(AUTOLOGIN_CONF).read()
+        except OSError:
+            pass
+
+        self.heading("Starting up")
+        c = card()
+        self.auto = Gtk.Switch()
+        self.auto.set_active(auto)
+        self.auto.connect("notify::active", self.on_auto)
+        c.add(setting_row("Log in automatically",
+                          "Skip the login screen when the computer starts", self.auto))
+        self.add(c)
+
+        self.heading("Screen lock")
+        c2 = card()
+        combo = Gtk.ComboBoxText()
+        for minutes, text in LOCK_CHOICES:
+            combo.append(str(minutes), text)
+        combo.set_active_id(str(data["lock_idle"]))
+        combo.connect("changed", self.on_idle)
+        c2.add(setting_row("Lock when idle for", "The screen also locks when the lid closes",
+                           combo))
+        lock = Gtk.Button(label="Lock now")
+        lock.connect("clicked", lambda *_: spawn(["keystone-lock"]))
+        c2.add(setting_row("Lock the screen", "Shortcut: Super + L", lock))
+        self.add(c2)
+        self.note = label("", "dim", wrap=True)
+        self.add(self.note)
+
+    def on_auto(self, sw, _p):
+        if self.updating:
+            return
+        on = sw.get_active()
+        pw = ask_password(self.window, "Changing how Keystone starts needs your password.")
+        if not pw:
+            self.updating = True
+            sw.set_active(not on)
+            self.updating = False
+            return
+        user = os.environ.get("USER", "") if on else "off"
+
+        def done(rc):
+            if rc != 0:
+                self.updating = True
+                sw.set_active(not on)
+                self.updating = False
+                self.note.set_text("That didn't work. Check the password and try again.")
+            else:
+                self.note.set_text("Saved. This takes effect next time the computer starts.")
+            return False
+        run_as_admin(["/usr/bin/keystone-update", "--autologin", user], pw,
+                     lambda line: False, done)
+
+    def on_idle(self, combo):
+        minutes = int(combo.get_active_id() or 0)
+        cfg.save(lock_idle=minutes)
+        if minutes:
+            run(["xset", "s", str(minutes * 60), str(minutes * 60)])
+        else:
+            run(["xset", "s", "off"])
+
+
 # -------------------------------------------------------------------- window
 PAGES = [
     ("appearance", "Appearance", "preferences-desktop-wallpaper-symbolic"),
@@ -824,6 +1206,8 @@ PAGES = [
     ("sound", "Sound", "audio-volume-high-symbolic"),
     ("display", "Display", "video-display-symbolic"),
     ("keyboard", "Keyboard", "input-keyboard-symbolic"),
+    ("login", "Login & Lock", "system-lock-screen-symbolic"),
+    ("updates", "Updates", "software-update-available-symbolic"),
     ("about", "About", "help-about-symbolic"),
 ]
 
@@ -873,6 +1257,7 @@ class SettingsApp(Gtk.Application):
             "appearance": AppearancePage, "dock": DockPage, "effects": EffectsPage,
             "wifi": lambda: NetworkPage(win), "sound": SoundPage,
             "display": lambda: DisplayPage(win), "keyboard": KeyboardPage,
+            "login": lambda: LoginPage(win), "updates": lambda: UpdatesPage(win),
             "about": AboutPage,
         }
         side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)

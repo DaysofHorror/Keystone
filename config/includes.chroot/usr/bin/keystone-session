@@ -11,6 +11,20 @@ setxkbmap gb 2>/dev/null || true
 WM=$!
 sleep 0.4
 
+# Notifications (pop-ups top-right)
+/usr/bin/keystone-notify &
+
+# Screen lock: after the idle time set in Settings, and before sleep
+LOCK_MIN=$(python3 -c 'import sys; sys.path.insert(0, "/usr/lib/keystone"); import settings; print(int(settings.load()["lock_idle"]))' 2>/dev/null || echo 10)
+if [ "${LOCK_MIN:-0}" -gt 0 ] 2>/dev/null; then
+  xset s $((LOCK_MIN * 60)) $((LOCK_MIN * 60))
+else
+  xset s off
+fi
+if [ -n "$XDG_SEAT_PATH" ] && command -v xss-lock >/dev/null 2>&1; then
+  xss-lock -- /usr/bin/keystone-lock &
+fi
+
 # Effects engine (shadows, rounded corners, fades). Turn it off in
 # Settings > Effects, or with the boot option "noeffects".
 EFFECTS=$(python3 -c 'import sys; sys.path.insert(0, "/usr/lib/keystone"); import settings; print("yes" if settings.load()["effects"] else "no")' 2>/dev/null || echo yes)

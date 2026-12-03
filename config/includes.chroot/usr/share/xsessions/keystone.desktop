@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Keystone
+Comment=The Keystone desktop
+Exec=/usr/bin/keystone-session
+Type=Application
+DesktopNames=Keystone

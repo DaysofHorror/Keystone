@@ -30,6 +30,9 @@ python3 /usr/lib/keystone/brand.py /usr/share/plymouth/themes/keystone || true
 if command -v plymouth-set-default-theme >/dev/null 2>&1; then
   plymouth-set-default-theme keystone || true
 fi
+# Boot menu theme for installed systems
+python3 /usr/lib/keystone/render_boot.py /usr/share/grub/themes/keystone || true
+
 # Installer: Keystone branding and settings
 if [ -d /etc/calamares ]; then
   python3 /usr/lib/keystone/render_branding.py /etc/calamares/branding/keystone

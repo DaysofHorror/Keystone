@@ -1,0 +1,249 @@
+#!/usr/bin/env python3
+"""Keystone Updater (system part, runs as administrator).
+
+  keystone-update --apply SOURCE [--commit SHA]
+        SOURCE is a downloaded Keystone tarball (.tar.gz) or an unpacked
+        copy of the keystone repository. Installs Keystone's own files,
+        any new packages, and refreshes the boot menu and splash.
+  keystone-update --autologin USER|off
+  keystone-update --grub
+
+Settings > Updates runs this for you.
+"""
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+LIB = "/usr/lib/keystone"
+BUILD_INFO = "/usr/share/keystone/build-info"
+AUTOLOGIN = "/etc/lightdm/lightdm.conf.d/60-keystone-autologin.conf"
+GETTY_AUTOLOGIN = "/etc/systemd/system/getty@tty1.service.d/autologin.conf"
+GRUB_DEFAULTS = "/etc/default/grub"
+GRUB_THEME_DIR = "/usr/share/grub/themes/keystone"
+
+SKIP_FILES = (
+    "etc/systemd/system/getty@tty1.service.d",
+    "usr/share/keystone/calamares",
+    "usr/share/keystone/build-info",
+    "etc/default/grub",
+)
+SKIP_PACKAGES = ("live-", "calamares", "user-setup")
+LIVE = os.path.exists("/run/live/medium")
+
+
+def say(msg):
+    print(msg, flush=True)
+
+
+def run(cmd, env=None, check=False):
+    say("$ " + " ".join(cmd))
+    e = dict(os.environ)
+    e.update(env or {})
+    p = subprocess.run(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    for line in p.stdout.splitlines()[-25:]:
+        say("  " + line)
+    if check and p.returncode != 0:
+        raise SystemExit(f"Failed: {' '.join(cmd)}")
+    return p.returncode
+
+
+def find_repo(source, tmp):
+    if os.path.isdir(source):
+        root = source
+    else:
+        with tarfile.open(source) as tf:
+            try:
+                tf.extractall(tmp, filter="data")
+            except TypeError:
+                tf.extractall(tmp)
+        tops = [d for d in os.listdir(tmp) if os.path.isdir(os.path.join(tmp, d))]
+        if len(tops) != 1:
+            raise SystemExit("That doesn't look like a Keystone download.")
+        root = os.path.join(tmp, tops[0])
+    if not os.path.isdir(os.path.join(root, "config", "includes.chroot")):
+        raise SystemExit("That doesn't look like a Keystone download.")
+    return root
+
+
+def copy_files(root):
+    src = os.path.join(root, "config", "includes.chroot")
+    count = 0
+    for dirpath, _dirs, files in os.walk(src):
+        for name in files:
+            full = os.path.join(dirpath, name)
+            rel = os.path.relpath(full, src)
+            if any(rel == s or rel.startswith(s + "/") for s in SKIP_FILES):
+                continue
+            dest = "/" + rel
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if os.path.islink(full):
+                if os.path.lexists(dest):
+                    os.remove(dest)
+                os.symlink(os.readlink(full), dest)
+            else:
+                shutil.copy2(full, dest)
+                if rel.startswith("usr/bin/") or rel.endswith(".sh") or \
+                        rel.endswith("greeter-wrapper"):
+                    os.chmod(dest, 0o755)
+            count += 1
+    say(f"Updated {count} Keystone files.")
+
+
+def wanted_packages(root):
+    pkgs = []
+    d = os.path.join(root, "config", "package-lists")
+    for name in sorted(os.listdir(d)):
+        if not name.endswith(".list.chroot"):
+            continue
+        for line in open(os.path.join(d, name)):
+            line = line.split("#", 1)[0].strip()
+            if line and not line.startswith(SKIP_PACKAGES):
+                pkgs.append(line)
+    return pkgs
+
+
+def installed(pkg):
+    p = subprocess.run(["dpkg-query", "-W", "-f=${db:Status-Status}", pkg],
+                       capture_output=True, text=True)
+    return p.stdout.strip() == "installed"
+
+
+def install_packages(root):
+    missing = [p for p in wanted_packages(root) if not installed(p)]
+    if not missing:
+        say("All packages already installed.")
+        return []
+    say("Installing new packages: " + ", ".join(missing))
+    env = {"DEBIAN_FRONTEND": "noninteractive"}
+    run(["apt-get", "update"], env)
+    if run(["apt-get", "install", "-y", "--no-install-recommends"] + missing, env) != 0:
+        say("Some packages could not be installed (check your internet connection).")
+    return missing
+
+
+def migrate_login():
+    """Old installs logged in on the text console; move that to the login screen."""
+    if not shutil.which("lightdm"):
+        return
+    if os.path.exists(GETTY_AUTOLOGIN):
+        user = None
+        text = open(GETTY_AUTOLOGIN).read()
+        if "--autologin" in text:
+            parts = text.split("--autologin", 1)[1].split()
+            user = parts[0] if parts else None
+        os.remove(GETTY_AUTOLOGIN)
+        say("Moved automatic login to the Keystone login screen.")
+        if user:
+            set_autologin(user)
+    run(["systemctl", "enable", "lightdm"])
+    try:
+        with open("/etc/X11/default-display-manager", "w") as f:
+            f.write("/usr/sbin/lightdm\n")
+    except OSError:
+        pass
+
+
+def set_autologin(user):
+    os.makedirs(os.path.dirname(AUTOLOGIN), exist_ok=True)
+    if user in (None, "", "off"):
+        if os.path.exists(AUTOLOGIN):
+            os.remove(AUTOLOGIN)
+        say("Automatic login is off. You'll see the login screen at start-up.")
+    else:
+        with open(AUTOLOGIN, "w") as f:
+            f.write(f"[Seat:*]\nautologin-user={user}\nautologin-user-timeout=0\n")
+        say(f"Automatic login is on for {user}.")
+
+
+def setup_grub():
+    if LIVE:
+        return
+    run([sys.executable, os.path.join(LIB, "render_boot.py"), GRUB_THEME_DIR])
+    wanted = {
+        "GRUB_TIMEOUT": "3",
+        "GRUB_TIMEOUT_STYLE": "menu",
+        "GRUB_DISTRIBUTOR": '"Keystone"',
+        "GRUB_GFXMODE": "auto",
+        "GRUB_THEME": f'"{GRUB_THEME_DIR}/theme.txt"',
+        "GRUB_DISABLE_OS_PROBER": "true",
+    }
+    lines = []
+    if os.path.exists(GRUB_DEFAULTS):
+        lines = open(GRUB_DEFAULTS).read().splitlines()
+    seen = set()
+    out = []
+    for line in lines:
+        key = line.split("=", 1)[0].strip()
+        if key in wanted:
+            out.append(f"{key}={wanted[key]}")
+            seen.add(key)
+        else:
+            out.append(line)
+    for key, value in wanted.items():
+        if key not in seen:
+            out.append(f"{key}={value}")
+    with open(GRUB_DEFAULTS, "w") as f:
+        f.write("\n".join(out) + "\n")
+    if shutil.which("update-grub"):
+        run(["update-grub"])
+    elif shutil.which("grub-mkconfig"):
+        run(["grub-mkconfig", "-o", "/boot/grub/grub.cfg"])
+
+
+def refresh_splash():
+    run([sys.executable, os.path.join(LIB, "brand.py"), "/usr/share/plymouth/themes/keystone"])
+    if shutil.which("plymouth-set-default-theme"):
+        run(["plymouth-set-default-theme", "keystone"])
+    if not LIVE and shutil.which("update-initramfs"):
+        say("Updating the start-up image (this can take a minute)...")
+        run(["update-initramfs", "-u"])
+
+
+def write_build_info(commit, version):
+    import datetime
+    os.makedirs(os.path.dirname(BUILD_INFO), exist_ok=True)
+    with open(BUILD_INFO, "w") as f:
+        f.write(f"version={version}\ncommit={commit or 'unknown'}\n"
+                f"date={datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}\n"
+                "source=update\n")
+
+
+def apply(source, commit):
+    with tempfile.TemporaryDirectory() as tmp:
+        root = find_repo(source, tmp)
+        version_file = os.path.join(root, "VERSION")
+        say("Installing Keystone update...")
+        copy_files(root)
+        install_packages(root)
+        migrate_login()
+        refresh_splash()
+        setup_grub()
+        version = open(version_file).read().strip() if os.path.exists(version_file) else "0.1"
+        write_build_info(commit, version)
+    say("")
+    say("DONE. Log out and back in (or restart) to start using the update.")
+
+
+def main():
+    if os.geteuid() != 0:
+        raise SystemExit("keystone-update must be run as administrator (sudo).")
+    args = sys.argv[1:]
+    if "--apply" in args:
+        i = args.index("--apply")
+        commit = None
+        if "--commit" in args:
+            commit = args[args.index("--commit") + 1]
+        apply(args[i + 1], commit)
+    elif "--autologin" in args:
+        set_autologin(args[args.index("--autologin") + 1])
+    elif "--grub" in args:
+        setup_grub()
+    else:
+        print(__doc__)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Keystone Notifications - shows pop-up notifications in the top-right.
+
+Implements the standard org.freedesktop.Notifications service, so Firefox,
+the battery warnings and the volume/brightness keys all appear here.
+A "value" hint (0-100) shows a progress bar (used for volume/brightness).
+"""
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/keystone")
+from ui import make_translucent, monitor_geometry  # noqa: E402
+
+TOP = 34 + 12
+MARGIN = 14
+WIDTH = 360
+DEFAULT_TIMEOUT = 5000
+MAX_VISIBLE = 4
+
+XML = """
+<node>
+  <interface name="org.freedesktop.Notifications">
+    <method name="GetCapabilities"><arg direction="out" type="as"/></method>
+    <method name="Notify">
+      <arg direction="in" type="s" name="app_name"/>
+      <arg direction="in" type="u" name="replaces_id"/>
+      <arg direction="in" type="s" name="app_icon"/>
+      <arg direction="in" type="s" name="summary"/>
+      <arg direction="in" type="s" name="body"/>
+      <arg direction="in" type="as" name="actions"/>
+      <arg direction="in" type="a{sv}" name="hints"/>
+      <arg direction="in" type="i" name="expire_timeout"/>
+      <arg direction="out" type="u" name="id"/>
+    </method>
+    <method name="CloseNotification"><arg direction="in" type="u" name="id"/></method>
+    <method name="GetServerInformation">
+      <arg direction="out" type="s" name="name"/>
+      <arg direction="out" type="s" name="vendor"/>
+      <arg direction="out" type="s" name="version"/>
+      <arg direction="out" type="s" name="spec_version"/>
+    </method>
+    <signal name="NotificationClosed">
+      <arg type="u" name="id"/><arg type="u" name="reason"/>
+    </signal>
+    <signal name="ActionInvoked">
+      <arg type="u" name="id"/><arg type="s" name="action_key"/>
+    </signal>
+  </interface>
+</node>
+"""
+
+CSS = b"""
+window.knotify { background-color: transparent; }
+window.knotify.solid { background-color: #15171f; }
+.knotify #bubble {
+  background-color: rgba(16, 18, 26, 0.86);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 16px;
+  padding: 12px 14px;
+}
+.knotify label { color: #f2f2f2; font-family: Inter, DejaVu Sans; }
+.knotify .summary { font-weight: 700; }
+.knotify .body { color: rgba(255,255,255,0.78); }
+.knotify .app { color: rgba(255,255,255,0.5); font-size: 8.5pt; }
+.knotify progressbar trough { background-color: rgba(255,255,255,0.12); min-height: 6px;
+  border-radius: 3px; }
+.knotify progressbar progress { background-color: #f2a541; min-height: 6px; border-radius: 3px; }
+.knotify image { color: #f2f2f2; }
+"""
+
+
+class Bubble(Gtk.Window):
+    def __init__(self, server, nid):
+        super().__init__(type=Gtk.WindowType.POPUP)
+        self.server, self.nid = server, nid
+        self.get_style_context().add_class("knotify")
+        if not make_translucent(self):
+            self.get_style_context().add_class("solid")
+        self.set_size_request(WIDTH, -1)
+        self.timer = None
+        self.actions = []
+
+        ev = Gtk.EventBox()
+        ev.connect("button-press-event", self.on_click)
+        self.add(ev)
+        self.box = Gtk.Box(spacing=12)
+        self.box.set_name("bubble")
+        ev.add(self.box)
+        self.icon = Gtk.Image()
+        self.icon.set_valign(Gtk.Align.START)
+        self.box.pack_start(self.icon, False, False, 0)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.app = Gtk.Label(xalign=0)
+        self.app.get_style_context().add_class("app")
+        self.summary = Gtk.Label(xalign=0)
+        self.summary.get_style_context().add_class("summary")
+        self.summary.set_line_wrap(True)
+        self.summary.set_max_width_chars(34)
+        self.body = Gtk.Label(xalign=0)
+        self.body.get_style_context().add_class("body")
+        self.body.set_line_wrap(True)
+        self.body.set_max_width_chars(38)
+        self.body.set_ellipsize(Pango.EllipsizeMode.END)
+        self.body.set_lines(4)
+        self.bar = Gtk.ProgressBar()
+        self.bar.set_margin_top(4)
+        for w in (self.app, self.summary, self.body, self.bar):
+            text.pack_start(w, False, False, 0)
+        self.box.pack_start(text, True, True, 0)
+
+    def update(self, app, icon, summary, body, value, timeout, actions):
+        self.actions = actions
+        self.app.set_text(app or "")
+        self.app.set_visible(bool(app))
+        self.summary.set_text(summary or "")
+        # bodies may contain simple markup; fall back to plain text if it's invalid
+        try:
+            Pango.parse_markup(body or "", -1, "\0")
+            self.body.set_markup(body or "")
+        except Exception:
+            self.body.set_text(body or "")
+        self.body.set_visible(bool(body))
+        if icon and icon.startswith("/"):
+            try:
+                self.icon.set_from_file(icon)
+                self.icon.set_pixel_size(36)
+            except GLib.Error:
+                self.icon.set_from_icon_name("dialog-information-symbolic", Gtk.IconSize.DND)
+        else:
+            self.icon.set_from_icon_name(icon or "dialog-information-symbolic", Gtk.IconSize.DND)
+        if value is not None:
+            self.bar.set_fraction(max(0, min(100, value)) / 100)
+            self.bar.show()
+        else:
+            self.bar.hide()
+        if self.timer:
+            GLib.source_remove(self.timer)
+            self.timer = None
+        if timeout != 0:
+            ms = DEFAULT_TIMEOUT if timeout < 0 else timeout
+            if value is not None:
+                ms = min(ms, 1800)
+            self.timer = GLib.timeout_add(ms, self.expire)
+
+    def expire(self):
+        self.timer = None
+        self.server.close(self.nid, 1)
+        return False
+
+    def on_click(self, *_):
+        if "default" in self.actions[::2]:
+            self.server.action(self.nid, "default")
+        self.server.close(self.nid, 2)
+        return True
+
+
+class Server:
+    def __init__(self):
+        self.bubbles = {}
+        self.order = []
+        self.next_id = 1
+        self.conn = None
+        self.node = Gio.DBusNodeInfo.new_for_xml(XML)
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Gio.bus_own_name(Gio.BusType.SESSION, "org.freedesktop.Notifications",
+                         Gio.BusNameOwnerFlags.REPLACE | Gio.BusNameOwnerFlags.ALLOW_REPLACEMENT,
+                         self.on_bus, None, self.on_lost)
+
+    def on_bus(self, conn, name):
+        self.conn = conn
+        conn.register_object("/org/freedesktop/Notifications", self.node.interfaces[0],
+                             self.on_call, None, None)
+
+    def on_lost(self, conn, name):
+        print("keystone-notify: another notification service is running", file=sys.stderr)
+
+    def on_call(self, conn, sender, path, iface, method, params, invocation):
+        args = params.unpack()
+        if method == "GetCapabilities":
+            invocation.return_value(GLib.Variant("(as)", (["body", "body-markup", "actions"],)))
+        elif method == "GetServerInformation":
+            invocation.return_value(GLib.Variant("(ssss)", ("Keystone", "Bedroom Code Studios",
+                                                          "0.1", "1.2")))
+        elif method == "CloseNotification":
+            self.close(args[0], 3)
+            invocation.return_value(None)
+        elif method == "Notify":
+            app, rid, icon, summary, body, actions, hints, timeout = args
+            nid = self.notify(app, rid, icon, summary, body, actions, hints, timeout)
+            invocation.return_value(GLib.Variant("(u)", (nid,)))
+        else:
+            invocation.return_dbus_error("org.freedesktop.DBus.Error.UnknownMethod", method)
+
+    def notify(self, app, rid, icon, summary, body, actions, hints, timeout):
+        value = hints.get("value")
+        if not icon:
+            icon = hints.get("image-path") or ""
+        if rid and rid in self.bubbles:
+            nid = rid
+        else:
+            nid = self.next_id
+            self.next_id += 1
+            self.bubbles[nid] = Bubble(self, nid)
+            self.order.append(nid)
+            while len(self.order) > MAX_VISIBLE:
+                self.close(self.order[0], 1)
+        bubble = self.bubbles[nid]
+        bubble.update(app, icon, summary, body, value, timeout, list(actions))
+        bubble.show_all()
+        if value is None:
+            bubble.bar.hide()
+        bubble.app.set_visible(bool(app))
+        bubble.body.set_visible(bool(body))
+        GLib.idle_add(self.layout)
+        return nid
+
+    def layout(self):
+        g = monitor_geometry()
+        y = g.y + TOP
+        for nid in self.order:
+            b = self.bubbles[nid]
+            _, h = b.get_size()
+            b.move(g.x + g.width - WIDTH - MARGIN, y)
+            y += h + 10
+        return False
+
+    def close(self, nid, reason):
+        b = self.bubbles.pop(nid, None)
+        if b is None:
+            return
+        if nid in self.order:
+            self.order.remove(nid)
+        if b.timer:
+            GLib.source_remove(b.timer)
+        b.destroy()
+        self.layout()
+        self.signal("NotificationClosed", GLib.Variant("(uu)", (nid, reason)))
+
+    def action(self, nid, key):
+        self.signal("ActionInvoked", GLib.Variant("(us)", (nid, key)))
+
+    def signal(self, name, params):
+        if self.conn:
+            self.conn.emit_signal(None, "/org/freedesktop/Notifications",
+                                  "org.freedesktop.Notifications", name, params)
+
+
+if __name__ == "__main__":
+    Server()
+    Gtk.main()

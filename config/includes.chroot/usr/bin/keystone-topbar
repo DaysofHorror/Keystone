@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Keystone Top Bar - Apps and the current window on the left, the date and
 time in the middle, Wi-Fi, sound and power on the right."""
+import glob
+import os
 import sys
 import time
 
@@ -14,6 +16,7 @@ sys.path.insert(0, "/usr/lib/keystone")
 import brand  # noqa: E402
 from ui import POWER_ACTIONS, make_translucent, monitor_geometry, spawn, use_css  # noqa: E402
 from xhelp import XState  # noqa: E402
+import ui_notify  # noqa: E402
 import settings as cfg  # noqa: E402
 
 HEIGHT = 34
@@ -92,6 +95,19 @@ class TopBar(Gtk.Window):
             b.set_tooltip_text(tip)
             b.connect("clicked", lambda _b, c=cmd: spawn(c))
             right.pack_start(b, False, False, 0)
+        self.battery = Gtk.Button()
+        bbox = Gtk.Box(spacing=5)
+        self.bat_icon = Gtk.Image()
+        self.bat_label = Gtk.Label()
+        bbox.pack_start(self.bat_icon, False, False, 0)
+        bbox.pack_start(self.bat_label, False, False, 0)
+        self.battery.add(bbox)
+        self.battery.set_no_show_all(True)
+        bbox.show_all()
+        self.battery.connect("clicked", lambda *_: spawn(["keystone-settings", "--page", "about"]))
+        right.pack_start(self.battery, False, False, 0)
+        self.warned = set()
+
         power = Gtk.Button()
         power.add(Gtk.Image.new_from_icon_name("system-shutdown-symbolic", Gtk.IconSize.MENU))
         power.set_tooltip_text("Power")
@@ -106,6 +122,8 @@ class TopBar(Gtk.Window):
         self.tick()
         GLib.timeout_add(1000, self.tick)
         GLib.timeout_add(500, self.refresh_title)
+        self.refresh_battery()
+        GLib.timeout_add_seconds(20, self.refresh_battery)
 
     def place(self):
         g = monitor_geometry()
@@ -141,6 +159,44 @@ class TopBar(Gtk.Window):
                 self.app_title.set_text(title)
         except Exception:
             pass
+        return True
+
+    def refresh_battery(self):
+        bats = sorted(glob.glob("/sys/class/power_supply/BAT*"))
+        if not bats:
+            self.battery.hide()
+            return True
+
+        def read(name):
+            try:
+                with open(os.path.join(bats[0], name)) as f:
+                    return f.read().strip()
+            except OSError:
+                return ""
+        try:
+            pct = int(read("capacity"))
+        except ValueError:
+            self.battery.hide()
+            return True
+        status = read("status")
+        charging = status in ("Charging", "Full")
+        level = min(100, max(0, int(round(pct / 10.0)) * 10))
+        icon = f"battery-level-{level}{'-charging' if charging else ''}-symbolic"
+        if status == "Full":
+            icon = "battery-full-charged-symbolic"
+        self.bat_icon.set_from_icon_name(icon, Gtk.IconSize.MENU)
+        self.bat_label.set_text(f"{pct}%")
+        self.battery.set_tooltip_text(f"Battery {pct}% - {status.lower() or 'unknown'}")
+        self.battery.show()
+        if charging:
+            self.warned.clear()
+        else:
+            for limit, urgency, text in ((15, 1, "Battery low"), (5, 2, "Battery very low")):
+                if pct <= limit and limit not in self.warned:
+                    self.warned.add(limit)
+                    ui_notify.notify(f"{text}: {pct}%", "Plug in the charger soon.",
+                                     "battery-caution-symbolic", urgency=urgency,
+                                     timeout=0 if urgency == 2 else 8000)
         return True
 
     def on_power(self, btn):

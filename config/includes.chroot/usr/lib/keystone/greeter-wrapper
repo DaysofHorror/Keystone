@@ -1,0 +1,12 @@
+#!/bin/sh
+# Runs the Keystone login screen. If it fails to start (crashes within a
+# few seconds), fall back to the standard GTK login screen so you can
+# always get in.
+start=$(date +%s)
+/usr/bin/keystone-greeter "$@" 2>/var/lib/lightdm/keystone-greeter.log
+rc=$?
+end=$(date +%s)
+if [ "$rc" -ne 0 ] && [ $((end - start)) -lt 15 ] && [ -x /usr/sbin/lightdm-gtk-greeter ]; then
+  exec /usr/sbin/lightdm-gtk-greeter
+fi
+exit "$rc"
