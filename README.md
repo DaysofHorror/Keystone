@@ -21,6 +21,13 @@ launcher, desktop, terminal, boot splash and branding.
 
 Icons: Papirus. Font: Inter. Starter apps until we build our own: Firefox ESR, PCManFM (files), Mousepad (text).
 
+## Installing Keystone on a computer
+
+When running live, click **Install Keystone** (top-left of the desktop, or in the Apps menu).
+The installer (Calamares, Keystone-branded) asks for language, keyboard, disk, your name and
+password, then installs. Tick **Log in automatically** to go straight to the desktop.
+Turn **Secure Boot** off in the computer's setup screen first.
+
 ## Keyboard shortcuts
 
 | Keys | Does |

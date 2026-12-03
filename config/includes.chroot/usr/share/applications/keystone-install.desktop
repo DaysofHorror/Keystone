@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Install Keystone
+Comment=Install Keystone on this computer's disk
+Exec=keystone-install
+Icon=system-software-install
+Categories=System;

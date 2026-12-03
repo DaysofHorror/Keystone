@@ -2,6 +2,14 @@
 live-boot
 live-config
 live-config-systemd
+calamares
+calamares-settings-debian
+grub-pc-bin
+grub-efi-amd64-bin
+grub2-common
+efibootmgr
+dosfstools
+os-prober
 user-setup
 systemd-sysv
 libpam-systemd

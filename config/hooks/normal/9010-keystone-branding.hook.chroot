@@ -30,4 +30,12 @@ python3 /usr/lib/keystone/brand.py /usr/share/plymouth/themes/keystone || true
 if command -v plymouth-set-default-theme >/dev/null 2>&1; then
   plymouth-set-default-theme keystone || true
 fi
+# Installer: Keystone branding and settings
+if [ -d /etc/calamares ]; then
+  python3 /usr/lib/keystone/render_branding.py /etc/calamares/branding/keystone
+fi
+# Debian's own "Install Debian" launchers would start the wrong settings
+rm -f /usr/share/applications/calamares-install-debian.desktop \
+      /etc/xdg/autostart/calamares-desktop-icon.desktop
+
 update-initramfs -u -k all || true

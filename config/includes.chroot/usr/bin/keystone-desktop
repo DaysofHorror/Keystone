@@ -20,6 +20,16 @@ import quotes  # noqa: E402
 import settings as cfg  # noqa: E402
 from ui import monitor_geometry, spawn  # noqa: E402
 
+INSTALL_CSS = b"""
+#installbtn {
+  background-image: none; background-color: rgba(16, 18, 26, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 12px;
+  padding: 8px 16px; box-shadow: none; text-shadow: none;
+}
+#installbtn:hover { background-color: rgba(242, 165, 65, 0.85); }
+#installbtn label { color: #ffffff; font-weight: 600; }
+"""
+
 WEIGHTS = {200: Pango.Weight.ULTRALIGHT, 300: Pango.Weight.LIGHT,
            400: Pango.Weight.NORMAL, 500: Pango.Weight.MEDIUM,
            600: Pango.Weight.SEMIBOLD, 700: Pango.Weight.BOLD}
@@ -76,7 +86,30 @@ class Desktop(Gtk.Window):
         self.canvas.connect("draw", self.on_draw)
         self.canvas.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
         self.canvas.connect("button-press-event", self.on_press)
-        self.add(self.canvas)
+        overlay = Gtk.Overlay()
+        overlay.add(self.canvas)
+        if os.path.exists("/run/live/medium"):
+            # running live from the USB / ISO: offer to install
+            install = Gtk.Button()
+            box = Gtk.Box(spacing=10)
+            box.pack_start(Gtk.Image.new_from_icon_name("system-software-install",
+                                                        Gtk.IconSize.DND), False, False, 0)
+            box.pack_start(Gtk.Label(label="Install Keystone"), False, False, 0)
+            install.add(box)
+            install.set_name("installbtn")
+            install.set_halign(Gtk.Align.START)
+            install.set_valign(Gtk.Align.START)
+            install.set_margin_start(24)
+            install.set_margin_top(54)
+            install.set_tooltip_text("Install Keystone on this computer's disk")
+            install.connect("clicked", lambda *_: spawn(["keystone-install"]))
+            overlay.add_overlay(install)
+            provider = Gtk.CssProvider()
+            provider.load_from_data(INSTALL_CSS)
+            Gtk.StyleContext.add_provider_for_screen(
+                Gdk.Screen.get_default(), provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.add(overlay)
 
         self.place()
         Gdk.Screen.get_default().connect("size-changed", lambda *_: self.place())
