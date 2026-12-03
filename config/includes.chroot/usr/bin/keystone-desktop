@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Keystone Desktop - live landscape wallpaper with a clock, greeting and
 quote of the day. Right-click for shortcuts and the wallpaper style."""
-import configparser
 import os
 import pwd
 import sys
@@ -18,28 +17,12 @@ from gi.repository import Gdk, GLib, Gtk, Pango, PangoCairo  # noqa: E402
 sys.path.insert(0, "/usr/lib/keystone")
 import landscape  # noqa: E402
 import quotes  # noqa: E402
+import settings as cfg  # noqa: E402
 from ui import monitor_geometry, spawn  # noqa: E402
 
-CONFIG = os.path.expanduser("~/.config/keystone/desktop.ini")
 WEIGHTS = {200: Pango.Weight.ULTRALIGHT, 300: Pango.Weight.LIGHT,
            400: Pango.Weight.NORMAL, 500: Pango.Weight.MEDIUM,
            600: Pango.Weight.SEMIBOLD, 700: Pango.Weight.BOLD}
-
-
-def load_settings():
-    cp = configparser.ConfigParser()
-    cp.read(CONFIG)
-    style = cp.get("desktop", "style", fallback=landscape.DEFAULT)
-    clock = cp.getboolean("desktop", "clock", fallback=True)
-    return (style if style in landscape.STYLES else landscape.DEFAULT), clock
-
-
-def save_settings(style, clock):
-    os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
-    cp = configparser.ConfigParser()
-    cp["desktop"] = {"style": style, "clock": "yes" if clock else "no"}
-    with open(CONFIG, "w") as f:
-        cp.write(f)
 
 
 def first_name():
@@ -82,7 +65,8 @@ class Desktop(Gtk.Window):
         self.set_decorated(False)
         self.set_skip_taskbar_hint(True)
         self.set_skip_pager_hint(True)
-        self.style_name, self.show_clock = load_settings()
+        self.settings = cfg.load()
+        self.settings_mtime = cfg.mtime()
         self.name = first_name()
         self.cache = None
         self.cache_key = None
@@ -96,7 +80,7 @@ class Desktop(Gtk.Window):
 
         self.place()
         Gdk.Screen.get_default().connect("size-changed", lambda *_: self.place())
-        GLib.timeout_add_seconds(5, self.tick)
+        GLib.timeout_add_seconds(2, self.tick)
 
     def place(self):
         g = monitor_geometry()
@@ -105,16 +89,26 @@ class Desktop(Gtk.Window):
         self.resize(g.width, g.height)
 
     def tick(self):
-        minute = time.strftime("%H:%M")
-        if minute != self.last_minute:
+        m = cfg.mtime()
+        if m != self.settings_mtime:
+            self.settings_mtime = m
+            self.settings = cfg.load()
+            self.canvas.queue_draw()
+        elif self.clock_text() != self.last_minute:
             self.canvas.queue_draw()
         return True
 
+    def clock_text(self):
+        t = time.localtime()
+        if self.settings["clock24"]:
+            return time.strftime("%H:%M", t)
+        return f"{(t.tm_hour % 12) or 12}:{t.tm_min:02d}"
+
     def wallpaper(self, w, h):
-        key = (w, h, self.style_name)
+        key = (w, h, self.settings["wallpaper"])
         if self.cache_key != key:
             surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
-            landscape.draw_landscape(cairo.Context(surf), w, h, self.style_name, cairo)
+            landscape.draw_landscape(cairo.Context(surf), w, h, self.settings["wallpaper"], cairo)
             self.cache, self.cache_key = surf, key
         return self.cache
 
@@ -122,13 +116,14 @@ class Desktop(Gtk.Window):
         w, h = widget.get_allocated_width(), widget.get_allocated_height()
         cr.set_source_surface(self.wallpaper(w, h), 0, 0)
         cr.paint()
-        if self.show_clock:
+        self.last_minute = self.clock_text()
+        if self.settings["clock"]:
             hour = time.localtime().tm_hour
             part = "morning" if hour < 12 else ("afternoon" if hour < 18 else "evening")
-            self.last_minute = time.strftime("%H:%M")
             date = time.strftime("%A ") + str(time.localtime().tm_mday) + time.strftime(" %B")
             landscape.draw_clock(cr, w, h, draw_text, self.last_minute, date,
-                                 f"Good {part}, {self.name}", quotes.today())
+                                 f"Good {part}, {self.name}",
+                                 quotes.today() if self.settings["quote"] else None)
 
     def on_press(self, widget, ev):
         if ev.button != 3:
@@ -148,18 +143,21 @@ class Desktop(Gtk.Window):
         for name in landscape.STYLES:
             ri = Gtk.RadioMenuItem.new_with_label_from_widget(group, name)
             group = group or ri
-            ri.set_active(name == self.style_name)
+            ri.set_active(name == self.settings["wallpaper"])
             ri.connect("toggled", self.on_style, name)
             sub.append(ri)
         style_item.set_submenu(sub)
         menu.append(style_item)
 
         clock_item = Gtk.CheckMenuItem(label="Show clock")
-        clock_item.set_active(self.show_clock)
+        clock_item.set_active(self.settings["clock"])
         clock_item.connect("toggled", self.on_clock)
         menu.append(clock_item)
 
         menu.append(Gtk.SeparatorMenuItem())
+        settings_item = Gtk.MenuItem(label="Settings")
+        settings_item.connect("activate", lambda *_: spawn(["keystone-settings"]))
+        menu.append(settings_item)
         about = Gtk.MenuItem(label="About Keystone")
         about.connect("activate", lambda *_: spawn(["keystone-about"]))
         menu.append(about)
@@ -168,15 +166,13 @@ class Desktop(Gtk.Window):
         return True
 
     def on_style(self, item, name):
-        if item.get_active() and name != self.style_name:
-            self.style_name = name
-            save_settings(self.style_name, self.show_clock)
-            self.canvas.queue_draw()
+        if item.get_active() and name != self.settings["wallpaper"]:
+            cfg.save(wallpaper=name)
+            self.tick()
 
     def on_clock(self, item):
-        self.show_clock = item.get_active()
-        save_settings(self.style_name, self.show_clock)
-        self.canvas.queue_draw()
+        cfg.save(clock=item.get_active())
+        self.tick()
 
 
 def main():

@@ -3,5 +3,5 @@ Type=Application
 Name=Terminal
 Comment=Keystone Terminal
 Exec=keystone-terminal
-Icon=utilities-terminal-symbolic
+Icon=utilities-terminal
 Categories=System;TerminalEmulator;

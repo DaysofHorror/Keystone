@@ -13,6 +13,7 @@ launcher, desktop, terminal, boot splash and branding.
 | **Top bar** (`keystone-topbar`) | Apps, the current window, date and time, Wi-Fi, sound, power |
 | **Dock** (`keystone-dock`) | Floating glass dock with pinned apps, open apps and the Apps grid |
 | **Apps menu** (`keystone-launcher`) | Glass panel with categories and search. Opens with the Super key |
+| **Settings** (`keystone-settings`) | Appearance, dock apps and size, effects, Wi-Fi, sound, display resolution, keyboard layout, about. Saved in `~/.config/keystone/settings.ini` |
 | **Terminal** (`keystone-terminal`) | Our own terminal app |
 | **About** (`keystone-about`) | Version and system info |
 | **Effects** | picom: shadows, rounded corners, fades, frosted glass (`/etc/xdg/picom.conf`) |

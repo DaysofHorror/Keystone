@@ -17,17 +17,11 @@ from gi.repository import Gdk, Gio, GLib, Gtk  # noqa: E402
 sys.path.insert(0, "/usr/lib/keystone")
 from ui import make_translucent, monitor_geometry, spawn, use_css  # noqa: E402
 from xhelp import XState  # noqa: E402
+import settings as cfg  # noqa: E402
 
-ICON = 44
+ICON = cfg.load()["dock_size"]
 MARGIN = 10
-PINNED = [
-    "firefox-esr.desktop",
-    "pcmanfm.desktop",
-    "keystone-terminal.desktop",
-    "org.xfce.mousepad.desktop",
-    "keystone-wifi.desktop",
-    "keystone-about.desktop",
-]
+PINNED = cfg.dock_apps()
 
 CSS = b"""
 window#dockwin { background-color: transparent; }

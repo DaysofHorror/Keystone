@@ -1,0 +1,929 @@
+#!/usr/bin/env python3
+"""Keystone Settings.
+
+  keystone-settings                open Settings
+  keystone-settings --page wifi    open on a page (appearance, dock, effects,
+                                   wifi, sound, display, keyboard, about)
+  keystone-settings --apply        apply saved keyboard and display settings
+                                   (run by the session at login, no window)
+"""
+import os
+import platform
+import re
+import signal
+import subprocess
+import sys
+import threading
+
+import cairo
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/keystone")
+import brand  # noqa: E402
+import landscape  # noqa: E402
+import settings as cfg  # noqa: E402
+
+LAYOUTS = [("gb", "English (UK)"), ("us", "English (US)"), ("ie", "Irish"),
+           ("fr", "French"), ("de", "German"), ("es", "Spanish"), ("it", "Italian"),
+           ("pl", "Polish"), ("cz", "Czech"), ("nl", "Dutch"), ("pt", "Portuguese")]
+
+SHORTCUTS = [("Super", "Apps menu"), ("Ctrl + Alt + T", "Terminal"),
+             ("Alt + Tab", "Switch windows"), ("Alt + F4", "Close window"),
+             ("Super + Up / Down", "Maximise / minimise"), ("Super + D", "Show desktop"),
+             ("Super + E", "Files"), ("Alt + drag", "Move a window"),
+             ("Alt + right-drag", "Resize a window")]
+
+CSS = b"""
+window.settings { background-color: #12141b; }
+.settings label { color: #ecebe8; font-family: Inter, DejaVu Sans; }
+.settings .sidebar { background-color: #0d0f14; border-right: 1px solid #1f2230; }
+.settings .sidebar row { padding: 9px 14px; border-radius: 9px; margin: 2px 8px; }
+.settings .sidebar row:hover { background-color: rgba(255,255,255,0.05); }
+.settings .sidebar row:selected { background-color: rgba(242,165,65,0.18); }
+.settings .sidebar row:selected label { color: #ffffff; font-weight: 600; }
+.settings .sidebar image { color: #c9ccd3; }
+.settings .pagetitle { font-size: 20pt; font-weight: 300; }
+.settings .heading { font-size: 9pt; font-weight: 700; color: #8f949e; letter-spacing: 1px; }
+.settings .card { background-color: #191c25; border: 1px solid #232735;
+                  border-radius: 12px; }
+.settings .card > row, .settings .cardrow { padding: 12px 16px; }
+.settings .sub { color: #8f949e; font-size: 9pt; }
+.settings .dim { color: #8f949e; }
+.settings list { background-color: transparent; }
+.settings list row { border-bottom: 1px solid #222634; }
+.settings list row:last-child { border-bottom: none; }
+.settings list row:hover { background-color: rgba(255,255,255,0.03); }
+.settings flowboxchild { border-radius: 12px; padding: 6px; border: 2px solid transparent; }
+.settings flowboxchild:selected { border-color: #f2a541; background-color: transparent; }
+.settings flowboxchild:hover { background-color: rgba(255,255,255,0.04); }
+.settings button {
+  background-image: none; background-color: #252a38; color: #ecebe8; border: none;
+  border-radius: 9px; padding: 6px 14px; box-shadow: none; text-shadow: none;
+}
+.settings button:hover { background-color: #30364a; }
+.settings button.accent { background-color: #f2a541; color: #1a1205; font-weight: 600; }
+.settings button.accent label { color: #1a1205; }
+.settings button.accent:hover { background-color: #f6b55e; }
+.settings radiobutton.seg, .settings button.seg { padding: 6px 16px; }
+.settings button.seg:checked { background-color: #f2a541; }
+.settings button.seg:checked label { color: #1a1205; font-weight: 600; }
+.settings switch { background-color: #2b3040; border: none; }
+.settings switch:checked { background-color: #f2a541; }
+.settings switch slider { background-color: #ecebe8; border: none; box-shadow: none; }
+.settings scale trough { background-color: #2b3040; min-height: 5px; border-radius: 3px; }
+.settings scale highlight { background-color: #f2a541; border-radius: 3px; }
+.settings scale slider { background-color: #ecebe8; border: none; min-width: 16px;
+                         min-height: 16px; }
+.settings entry { background-color: #11131a; color: #ecebe8; border: 1px solid #2b3040;
+                  border-radius: 8px; padding: 6px 10px; }
+.settings combobox button, .settings combobox box { padding: 2px 6px; }
+.settings .bigname { font-size: 20pt; font-weight: 700; letter-spacing: 6px; }
+.settings .version { color: #f2a541; font-weight: 600; }
+"""
+
+
+# ----------------------------------------------------------------- helpers
+def run(cmd, timeout=20):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return 1, str(e)
+
+
+def run_async(cmd, done, timeout=40):
+    def work():
+        rc, out = run(cmd, timeout)
+        GLib.idle_add(done, rc, out)
+    threading.Thread(target=work, daemon=True).start()
+
+
+def spawn(cmd):
+    try:
+        subprocess.Popen(cmd, start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def find_program(script):
+    """PIDs of a running Keystone python program, e.g. /usr/bin/keystone-dock."""
+    pids = []
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or int(pid) == os.getpid():
+            continue
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                argv = f.read().split(b"\0")
+        except OSError:
+            continue
+        if script.encode() in argv[:3]:
+            pids.append(int(pid))
+    return pids
+
+
+def restart_program(script):
+    for pid in find_program(script):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    GLib.timeout_add(400, lambda: (spawn([script]), False)[1])
+
+
+def restart_effects():
+    data = cfg.load()
+    run(["pkill", "-x", "picom"])
+    if data["effects"]:
+        path = cfg.write_picom_config(data)
+        GLib.timeout_add(500, lambda: (spawn(["picom", "-b", "--config", path]), False)[1])
+
+
+def nm_split(line):
+    parts = re.split(r"(?<!\\):", line)
+    return [p.replace("\\:", ":").replace("\\\\", "\\") for p in parts]
+
+
+def label(text, cls=None, xalign=0, wrap=False):
+    lb = Gtk.Label(label=text, xalign=xalign)
+    if cls:
+        for c in cls.split():
+            lb.get_style_context().add_class(c)
+    if wrap:
+        lb.set_line_wrap(True)
+        lb.set_max_width_chars(60)
+    return lb
+
+
+def card():
+    lb = Gtk.ListBox()
+    lb.set_selection_mode(Gtk.SelectionMode.NONE)
+    lb.get_style_context().add_class("card")
+    return lb
+
+
+def setting_row(title, sub, widget):
+    row = Gtk.ListBoxRow()
+    row.set_activatable(False)
+    box = Gtk.Box(spacing=16)
+    text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+    text.set_valign(Gtk.Align.CENTER)
+    text.pack_start(label(title), False, False, 0)
+    if sub:
+        text.pack_start(label(sub, "sub", wrap=True), False, False, 0)
+    box.pack_start(text, True, True, 0)
+    if widget is not None:
+        widget.set_valign(Gtk.Align.CENTER)
+        box.pack_end(widget, False, False, 0)
+    row.add(box)
+    return row
+
+
+def switch(active, on_change):
+    sw = Gtk.Switch()
+    sw.set_active(active)
+    sw.connect("notify::active", lambda s, _p: on_change(s.get_active()))
+    return sw
+
+
+class Page(Gtk.ScrolledWindow):
+    def __init__(self, title):
+        super().__init__()
+        self.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for side in ("top", "bottom"):
+            getattr(self.body, f"set_margin_{side}")(26)
+        for side in ("start", "end"):
+            getattr(self.body, f"set_margin_{side}")(34)
+        self.add(self.body)
+        self.body.pack_start(label(title, "pagetitle"), False, False, 0)
+
+    def heading(self, text):
+        h = label(text.upper(), "heading")
+        h.set_margin_top(14)
+        self.body.pack_start(h, False, False, 0)
+
+    def add(self, widget):  # noqa: A003 - keep Gtk.ScrolledWindow.add for the body
+        if isinstance(widget, Gtk.Box) and widget is getattr(self, "body", None):
+            super().add(widget)
+        else:
+            self.body.pack_start(widget, False, False, 0)
+
+    def shown(self):
+        pass
+
+
+# ---------------------------------------------------------------- Appearance
+class AppearancePage(Page):
+    def __init__(self):
+        super().__init__("Appearance")
+        data = cfg.load()
+        self.heading("Wallpaper")
+        flow = Gtk.FlowBox()
+        flow.set_selection_mode(Gtk.SelectionMode.SINGLE)
+        flow.set_max_children_per_line(4)
+        flow.set_min_children_per_line(2)
+        flow.set_column_spacing(8)
+        flow.set_row_spacing(8)
+        for name in landscape.STYLES:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            area = Gtk.DrawingArea()
+            area.set_size_request(200, 125)
+            area.connect("draw", self.draw_thumb, name)
+            box.pack_start(area, False, False, 0)
+            box.pack_start(label(name, xalign=0.5), False, False, 0)
+            child = Gtk.FlowBoxChild()
+            child.add(box)
+            child.style_name = name
+            flow.add(child)
+            if name == data["wallpaper"]:
+                flow.select_child(child)
+        flow.connect("child-activated", lambda f, c: cfg.save(wallpaper=c.style_name))
+        self.add(flow)
+        self.thumbs = {}
+
+        self.heading("Desktop")
+        c = card()
+        c.add(setting_row("Show clock", "Big clock, date and greeting on the desktop",
+                          switch(data["clock"], lambda v: cfg.save(clock=v))))
+        c.add(setting_row("Quote of the day", "A short positive quote under the clock",
+                          switch(data["quote"], lambda v: cfg.save(quote=v))))
+        c.add(setting_row("24-hour clock", "Off shows times like 6:30 pm",
+                          switch(data["clock24"], lambda v: cfg.save(clock24=v))))
+        self.add(c)
+
+    def draw_thumb(self, area, cr, name):
+        w, h = area.get_allocated_width(), area.get_allocated_height()
+        key = (name, w, h)
+        if key not in self.thumbs:
+            surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+            landscape.draw_landscape(cairo.Context(surf), w, h, name, cairo)
+            self.thumbs[key] = surf
+        r = 10
+        cr.new_sub_path()
+        cr.arc(w - r, r, r, -1.5708, 0)
+        cr.arc(w - r, h - r, r, 0, 1.5708)
+        cr.arc(r, h - r, r, 1.5708, 3.1416)
+        cr.arc(r, r, r, 3.1416, 4.7124)
+        cr.close_path()
+        cr.clip()
+        cr.set_source_surface(self.thumbs[key], 0, 0)
+        cr.paint()
+
+
+# ---------------------------------------------------------------------- Dock
+class DockPage(Page):
+    SIZES = [("Small", 36), ("Medium", 44), ("Large", 54)]
+
+    def __init__(self):
+        super().__init__("Dock")
+        data = cfg.load()
+        self.pending = None
+
+        self.heading("Icon size")
+        seg = Gtk.Box()
+        seg.get_style_context().add_class("linked")
+        group = None
+        for name, px in self.SIZES:
+            b = Gtk.RadioButton.new_with_label_from_widget(group, name)
+            b.set_mode(False)
+            b.get_style_context().add_class("seg")
+            group = group or b
+            if px == data["dock_size"]:
+                b.set_active(True)
+            b.connect("toggled", self.on_size, px)
+            seg.pack_start(b, False, False, 0)
+        c = card()
+        c.add(setting_row("Icon size", "How big the dock icons are", seg))
+        self.add(c)
+
+        self.heading("Apps in the dock")
+        self.list = card()
+        self.add(self.list)
+        reset = Gtk.Button(label="Reset to default apps")
+        reset.set_halign(Gtk.Align.START)
+        reset.connect("clicked", self.on_reset)
+        self.add(reset)
+        self.fill()
+
+    def fill(self):
+        for row in self.list.get_children():
+            self.list.remove(row)
+        pinned = cfg.dock_apps()
+        apps = {a.get_id(): a for a in Gio.AppInfo.get_all() if a.should_show()}
+        order = [a for a in pinned if a in apps] + \
+            sorted((a for a in apps if a not in pinned),
+                   key=lambda i: apps[i].get_display_name().lower())
+        for aid in order:
+            app = apps[aid]
+            row = Gtk.ListBoxRow()
+            row.set_activatable(False)
+            box = Gtk.Box(spacing=12)
+            icon = app.get_icon()
+            img = Gtk.Image.new_from_gicon(icon, Gtk.IconSize.LARGE_TOOLBAR) if icon \
+                else Gtk.Image.new_from_icon_name("application-x-executable",
+                                                  Gtk.IconSize.LARGE_TOOLBAR)
+            img.set_pixel_size(28)
+            box.pack_start(img, False, False, 0)
+            box.pack_start(label(app.get_display_name()), True, True, 0)
+            sw = Gtk.Switch()
+            sw.set_active(aid in pinned)
+            sw.connect("notify::active", self.on_toggle, aid)
+            box.pack_end(sw, False, False, 0)
+            row.add(box)
+            self.list.add(row)
+        self.list.show_all()
+
+    def on_size(self, button, px):
+        if button.get_active():
+            cfg.save(dock_size=px)
+            self.restart_soon()
+
+    def on_toggle(self, sw, _p, aid):
+        apps = cfg.dock_apps()
+        if sw.get_active() and aid not in apps:
+            apps.append(aid)
+        elif not sw.get_active() and aid in apps:
+            apps.remove(aid)
+        cfg.save(dock_apps=",".join(apps))
+        self.restart_soon()
+
+    def on_reset(self, *_):
+        cfg.save(dock_apps=",".join(cfg.DEFAULT_DOCK_APPS), dock_size=44)
+        self.fill()
+        self.restart_soon()
+
+    def restart_soon(self):
+        if self.pending:
+            GLib.source_remove(self.pending)
+
+        def go():
+            self.pending = None
+            restart_program("/usr/bin/keystone-dock")
+            return False
+        self.pending = GLib.timeout_add(700, go)
+
+
+# ------------------------------------------------------------------- Effects
+class EffectsPage(Page):
+    def __init__(self):
+        super().__init__("Effects")
+        data = cfg.load()
+        self.add(label("Shadows, rounded corners and fades make the desktop feel smoother. "
+                       "Turn them off if things feel slow.", "dim", wrap=True))
+        self.heading("Visual effects")
+        c = card()
+        c.add(setting_row("Effects", "Master switch for all effects",
+                          switch(data["effects"], self.on_master)))
+        self.subs = []
+        for key, title, sub in (("shadows", "Window shadows", "Soft shadows under windows"),
+                                ("corners", "Rounded corners", "Round the corners of windows"),
+                                ("fades", "Fade animations", "Windows fade in and out")):
+            sw = switch(data[key], lambda v, k=key: self.on_sub(k, v))
+            sw.set_sensitive(data["effects"])
+            self.subs.append(sw)
+            c.add(setting_row(title, sub, sw))
+        self.add(c)
+
+    def on_master(self, value):
+        cfg.save(effects=value)
+        for sw in self.subs:
+            sw.set_sensitive(value)
+        marker = os.path.join(cfg.DIR, "noeffects")
+        if value and os.path.exists(marker):
+            os.remove(marker)
+        restart_effects()
+
+    def on_sub(self, key, value):
+        cfg.save(**{key: value})
+        restart_effects()
+
+
+# --------------------------------------------------------------- Wi-Fi & Net
+class NetworkPage(Page):
+    def __init__(self, window):
+        super().__init__("Wi-Fi & Network")
+        self.window = window
+        self.status = label("Checking…", "dim", wrap=True)
+        self.add(self.status)
+
+        self.heading("Wi-Fi")
+        top = card()
+        self.wifi_switch = Gtk.Switch()
+        self.wifi_switch.connect("notify::active", self.on_radio)
+        top.add(setting_row("Wi-Fi", "Turn wireless networking on or off", self.wifi_switch))
+        self.add(top)
+
+        bar = Gtk.Box(spacing=10)
+        self.spinner = Gtk.Spinner()
+        refresh = Gtk.Button(label="Scan for networks")
+        refresh.connect("clicked", lambda *_: self.scan(rescan=True))
+        bar.pack_start(refresh, False, False, 0)
+        bar.pack_start(self.spinner, False, False, 0)
+        bar.set_margin_top(6)
+        self.add(bar)
+
+        self.networks = card()
+        self.networks.set_selection_mode(Gtk.SelectionMode.NONE)
+        self.networks.connect("row-activated", self.on_network)
+        self.add(self.networks)
+        self.loaded = False
+        self.updating = False
+
+    def shown(self):
+        if not self.loaded:
+            self.loaded = True
+            self.refresh_status()
+            self.scan()
+
+    def refresh_status(self):
+        run_async(["nmcli", "-t", "-f", "DEVICE,TYPE,STATE,CONNECTION", "device"],
+                  self.got_status)
+        run_async(["nmcli", "radio", "wifi"], self.got_radio)
+
+    def got_status(self, rc, out):
+        if rc != 0:
+            self.status.set_text("Network service isn't running.")
+            return False
+        lines = []
+        self.has_wifi = False
+        for line in out.strip().splitlines():
+            f = nm_split(line)
+            if len(f) < 4 or f[1] in ("loopback", "bridge", "tun"):
+                continue
+            kind = {"wifi": "Wi-Fi", "ethernet": "Wired"}.get(f[1], f[1])
+            if f[1] == "wifi":
+                self.has_wifi = True
+            state = "Connected to " + f[3] if f[2] == "connected" and f[3] else f[2].capitalize()
+            lines.append(f"{kind} ({f[0]}): {state}")
+        if not self.has_wifi:
+            lines.append("No Wi-Fi adapter found. (In VirtualBox the network shows as Wired.)")
+        self.status.set_text("\n".join(lines) or "No network devices found.")
+        return False
+
+    def got_radio(self, rc, out):
+        self.updating = True
+        self.wifi_switch.set_active(out.strip() == "enabled")
+        self.updating = False
+        return False
+
+    def on_radio(self, sw, _p):
+        if self.updating:
+            return
+        run_async(["nmcli", "radio", "wifi", "on" if sw.get_active() else "off"],
+                  lambda rc, out: (self.refresh_status(), self.scan(), False)[2])
+
+    def scan(self, rescan=False):
+        self.spinner.start()
+        run_async(["nmcli", "-t", "-f", "IN-USE,SSID,SIGNAL,SECURITY", "device", "wifi",
+                   "list", "--rescan", "yes" if rescan else "auto"], self.got_networks)
+
+    def got_networks(self, rc, out):
+        self.spinner.stop()
+        for row in self.networks.get_children():
+            self.networks.remove(row)
+        seen = {}
+        if rc == 0:
+            for line in out.strip().splitlines():
+                f = nm_split(line)
+                if len(f) < 4 or not f[1]:
+                    continue
+                inuse, ssid = f[0] == "*", f[1]
+                try:
+                    signal_ = int(f[2])
+                except ValueError:
+                    signal_ = 0
+                secure = f[3] not in ("", "--")
+                if ssid not in seen or signal_ > seen[ssid][1] or inuse:
+                    seen[ssid] = (inuse, signal_, secure)
+        if not seen:
+            row = Gtk.ListBoxRow()
+            row.add(label("No Wi-Fi networks found.", "dim"))
+            row.set_activatable(False)
+            self.networks.add(row)
+        for ssid, (inuse, sig, secure) in sorted(seen.items(),
+                                                  key=lambda kv: (not kv[1][0], -kv[1][1])):
+            level = "excellent" if sig > 75 else "good" if sig > 50 else \
+                "ok" if sig > 25 else "weak"
+            row = Gtk.ListBoxRow()
+            row.ssid, row.secure, row.inuse = ssid, secure, inuse
+            box = Gtk.Box(spacing=12)
+            box.pack_start(Gtk.Image.new_from_icon_name(
+                f"network-wireless-signal-{level}-symbolic", Gtk.IconSize.LARGE_TOOLBAR),
+                False, False, 0)
+            box.pack_start(label(ssid), True, True, 0)
+            if inuse:
+                box.pack_end(label("Connected", "version"), False, False, 0)
+            if secure:
+                box.pack_end(Gtk.Image.new_from_icon_name("system-lock-screen-symbolic",
+                                                          Gtk.IconSize.MENU), False, False, 0)
+            row.add(box)
+            self.networks.add(row)
+        self.networks.show_all()
+        return False
+
+    def on_network(self, lb, row):
+        if not hasattr(row, "ssid") or row.inuse:
+            return
+        rc, out = run(["nmcli", "-t", "-f", "NAME", "connection", "show"])
+        known = row.ssid in out.splitlines()
+        if known or not row.secure:
+            self.connect(row.ssid, None)
+            return
+        dlg = Gtk.Dialog(title=f"Connect to {row.ssid}", transient_for=self.window,
+                         modal=True)
+        dlg.get_style_context().add_class("settings")
+        dlg.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        ok = dlg.add_button("Connect", Gtk.ResponseType.OK)
+        ok.get_style_context().add_class("accent")
+        area = dlg.get_content_area()
+        area.set_spacing(10)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(area, f"set_margin_{side}")(16)
+        area.pack_start(label(f"Password for “{row.ssid}”"), False, False, 0)
+        entry = Gtk.Entry()
+        entry.set_visibility(False)
+        entry.set_activates_default(True)
+        dlg.set_default_response(Gtk.ResponseType.OK)
+        area.pack_start(entry, False, False, 0)
+        show = Gtk.CheckButton(label="Show password")
+        show.connect("toggled", lambda b: entry.set_visibility(b.get_active()))
+        area.pack_start(show, False, False, 0)
+        dlg.show_all()
+        resp = dlg.run()
+        pw = entry.get_text()
+        dlg.destroy()
+        if resp == Gtk.ResponseType.OK and pw:
+            self.connect(row.ssid, pw)
+
+    def connect(self, ssid, password):
+        self.status.set_text(f"Connecting to {ssid}…")
+        self.spinner.start()
+        cmd = ["nmcli", "device", "wifi", "connect", ssid]
+        if password:
+            cmd += ["password", password]
+
+        def done(rc, out):
+            self.spinner.stop()
+            if rc != 0:
+                self.status.set_text(f"Couldn't connect to {ssid}. Check the password "
+                                     "and try again.")
+            else:
+                self.refresh_status()
+                self.scan()
+            return False
+        run_async(cmd, done, timeout=60)
+
+
+# --------------------------------------------------------------------- Sound
+class SoundPage(Page):
+    def __init__(self):
+        super().__init__("Sound")
+        self.updating = False
+        self.controls = {}
+        for target, title in (("@DEFAULT_AUDIO_SINK@", "Output"),
+                              ("@DEFAULT_AUDIO_SOURCE@", "Input (microphone)")):
+            self.heading(title)
+            c = card()
+            scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
+            scale.set_draw_value(False)
+            scale.set_size_request(260, -1)
+            scale.connect("value-changed", self.on_volume, target)
+            mute = Gtk.Switch()
+            mute.connect("notify::active", self.on_mute, target)
+            c.add(setting_row("Volume", None, scale))
+            c.add(setting_row("Muted", None, mute))
+            self.add(c)
+            self.controls[target] = (scale, mute)
+        self.note = label("", "dim", wrap=True)
+        self.add(self.note)
+        adv = Gtk.Button(label="Advanced sound settings")
+        adv.set_halign(Gtk.Align.START)
+        adv.set_margin_top(8)
+        adv.connect("clicked", lambda *_: spawn(["pavucontrol"]))
+        self.add(adv)
+
+    def shown(self):
+        self.updating = True
+        missing = []
+        for target, (scale, mute) in self.controls.items():
+            rc, out = run(["wpctl", "get-volume", target], timeout=5)
+            m = re.search(r"Volume:\s*([\d.]+)", out)
+            ok = rc == 0 and m is not None
+            scale.set_sensitive(ok)
+            mute.set_sensitive(ok)
+            if ok:
+                scale.set_value(round(float(m.group(1)) * 100))
+                mute.set_active("MUTED" in out)
+            else:
+                missing.append(target)
+        self.note.set_text("Some sound devices weren't found." if missing else "")
+        self.updating = False
+
+    def on_volume(self, scale, target):
+        if not self.updating:
+            run(["wpctl", "set-volume", target, f"{scale.get_value() / 100:.2f}"], timeout=5)
+
+    def on_mute(self, sw, _p, target):
+        if not self.updating:
+            run(["wpctl", "set-mute", target, "1" if sw.get_active() else "0"], timeout=5)
+
+
+# ------------------------------------------------------------------- Display
+def xrandr_outputs():
+    """{output: {"modes": [...], "current": mode}} for connected outputs."""
+    rc, out = run(["xrandr", "--query"], timeout=10)
+    outputs, cur = {}, None
+    for line in out.splitlines():
+        m = re.match(r"^(\S+) connected", line)
+        if m:
+            cur = m.group(1)
+            outputs[cur] = {"modes": [], "current": None}
+            continue
+        if re.match(r"^\S", line):
+            cur = None
+            continue
+        m = re.match(r"^\s+(\d+x\d+)\S*\s+(.*)$", line)
+        if cur and m:
+            mode = m.group(1)
+            if mode not in outputs[cur]["modes"]:
+                outputs[cur]["modes"].append(mode)
+            if "*" in m.group(2):
+                outputs[cur]["current"] = mode
+    return outputs
+
+
+class DisplayPage(Page):
+    def __init__(self, window):
+        super().__init__("Display")
+        self.window = window
+        self.heading("Resolution")
+        c = card()
+        self.combo = Gtk.ComboBoxText()
+        c.add(setting_row("Screen size", "Pick a resolution, then press Apply", self.combo))
+        self.add(c)
+        apply = Gtk.Button(label="Apply")
+        apply.get_style_context().add_class("accent")
+        apply.set_halign(Gtk.Align.START)
+        apply.set_margin_top(8)
+        apply.connect("clicked", self.on_apply)
+        self.add(apply)
+        self.output = None
+
+    def shown(self):
+        outs = xrandr_outputs()
+        self.combo.remove_all()
+        if not outs:
+            self.output = None
+            return
+        self.output = next(iter(outs))
+        info = outs[self.output]
+        for mode in info["modes"]:
+            self.combo.append(mode, mode.replace("x", " × "))
+        if info["current"]:
+            self.combo.set_active_id(info["current"])
+        self.current = info["current"]
+
+    def on_apply(self, *_):
+        mode = self.combo.get_active_id()
+        if not self.output or not mode or mode == self.current:
+            return
+        old = self.current
+        run(["xrandr", "--output", self.output, "--mode", mode])
+        if self.confirm():
+            cfg.save(display_mode=f"{self.output}:{mode}")
+            self.current = mode
+        else:
+            run(["xrandr", "--output", self.output, "--mode", old])
+            self.combo.set_active_id(old)
+
+    def confirm(self):
+        dlg = Gtk.Dialog(title="Keep this resolution?", transient_for=self.window, modal=True)
+        dlg.get_style_context().add_class("settings")
+        dlg.add_button("Go back", Gtk.ResponseType.CANCEL)
+        keep = dlg.add_button("Keep", Gtk.ResponseType.OK)
+        keep.get_style_context().add_class("accent")
+        area = dlg.get_content_area()
+        for side in ("top", "bottom", "start", "end"):
+            getattr(area, f"set_margin_{side}")(18)
+        msg = label("", wrap=True)
+        area.pack_start(msg, False, False, 0)
+        left = [15]
+
+        def tick():
+            msg.set_text(f"Going back to the old resolution in {left[0]} seconds.")
+            left[0] -= 1
+            if left[0] < 0:
+                dlg.response(Gtk.ResponseType.CANCEL)
+                return False
+            return True
+        tick()
+        timer = GLib.timeout_add(1000, tick)
+        dlg.show_all()
+        resp = dlg.run()
+        if left[0] >= 0:
+            GLib.source_remove(timer)
+        dlg.destroy()
+        return resp == Gtk.ResponseType.OK
+
+
+# ------------------------------------------------------------------ Keyboard
+class KeyboardPage(Page):
+    def __init__(self):
+        super().__init__("Keyboard")
+        data = cfg.load()
+        self.heading("Layout")
+        c = card()
+        combo = Gtk.ComboBoxText()
+        for code, name in LAYOUTS:
+            combo.append(code, name)
+        combo.set_active_id(data["keyboard"])
+        combo.connect("changed", self.on_layout)
+        c.add(setting_row("Keyboard layout", "Which keys type which letters", combo))
+        self.add(c)
+        test = Gtk.Entry()
+        test.set_placeholder_text("Type here to test the layout")
+        test.set_margin_top(8)
+        self.add(test)
+
+        self.heading("Shortcuts")
+        s = card()
+        for keys, what in SHORTCUTS:
+            s.add(setting_row(what, None, label(keys, "dim")))
+        self.add(s)
+
+    def on_layout(self, combo):
+        code = combo.get_active_id()
+        if code:
+            run(["setxkbmap", code])
+            cfg.save(keyboard=code)
+
+
+# --------------------------------------------------------------------- About
+def read(path):
+    try:
+        with open(path) as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+class AboutPage(Page):
+    def __init__(self):
+        super().__init__("About")
+        arch = Gtk.DrawingArea()
+        arch.set_size_request(-1, 110)
+        arch.connect("draw", lambda w, cr: brand.draw_arch(
+            cr, w.get_allocated_width() / 2, w.get_allocated_height() - 4,
+            min(w.get_allocated_width() / 2.2, (w.get_allocated_height() - 8) / 1.1)))
+        self.add(arch)
+        self.add(label("KEYSTONE", "bigname", xalign=0.5))
+        rel = {}
+        for line in read("/etc/os-release").splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                rel[k] = v.strip('"')
+        self.add(label(f"Version {rel.get('VERSION', '0.1')}", "version", xalign=0.5))
+
+        cpu = "Unknown"
+        for line in read("/proc/cpuinfo").splitlines():
+            if line.startswith("model name"):
+                cpu = line.split(":", 1)[1].strip()
+                break
+        mem = "Unknown"
+        for line in read("/proc/meminfo").splitlines():
+            if line.startswith("MemTotal"):
+                mem = f"{int(line.split()[1]) / 1048576:.1f} GB"
+        debian = read("/etc/debian_version").strip()
+        self.heading("This computer")
+        c = card()
+        for k, v in (("Desktop", "Keystone WM, top bar and dock"),
+                     ("Based on", f"Debian {debian}" if debian else "Debian"),
+                     ("Kernel", platform.release()), ("Processor", cpu), ("Memory", mem),
+                     ("Computer name", platform.node())):
+            val = label(v, "dim")
+            val.set_selectable(True)
+            val.set_ellipsize(Pango.EllipsizeMode.END)
+            val.set_max_width_chars(40)
+            c.add(setting_row(k, None, val))
+        self.add(c)
+        credit = label("Built by Bedroom Code Studios", "sub", xalign=0.5)
+        credit.set_margin_top(16)
+        self.add(credit)
+
+
+# -------------------------------------------------------------------- window
+PAGES = [
+    ("appearance", "Appearance", "preferences-desktop-wallpaper-symbolic"),
+    ("dock", "Dock", "view-app-grid-symbolic"),
+    ("effects", "Effects", "starred-symbolic"),
+    ("wifi", "Wi-Fi & Network", "network-wireless-symbolic"),
+    ("sound", "Sound", "audio-volume-high-symbolic"),
+    ("display", "Display", "video-display-symbolic"),
+    ("keyboard", "Keyboard", "input-keyboard-symbolic"),
+    ("about", "About", "help-about-symbolic"),
+]
+
+
+class SettingsApp(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="uk.bedroomcode.keystone.settings",
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.win = None
+
+    def do_command_line(self, command_line):
+        args = command_line.get_arguments()[1:]
+        page = None
+        if "--page" in args:
+            i = args.index("--page")
+            if i + 1 < len(args):
+                page = args[i + 1]
+        if self.win is None:
+            self.build()
+        if page:
+            self.select(page)
+        self.win.present()
+        return 0
+
+    def build(self):
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        win = Gtk.ApplicationWindow(application=self, title="Settings")
+        win.get_style_context().add_class("settings")
+        win.set_default_size(920, 620)
+        win.set_icon_name("preferences-system")
+        self.win = win
+
+        box = Gtk.Box()
+        win.add(box)
+        self.sidebar = Gtk.ListBox()
+        self.sidebar.get_style_context().add_class("sidebar")
+        self.sidebar.set_size_request(220, -1)
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(150)
+        self.pages = {}
+        makers = {
+            "appearance": AppearancePage, "dock": DockPage, "effects": EffectsPage,
+            "wifi": lambda: NetworkPage(win), "sound": SoundPage,
+            "display": lambda: DisplayPage(win), "keyboard": KeyboardPage,
+            "about": AboutPage,
+        }
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        side.get_style_context().add_class("sidebar")
+        head = label("Settings", "pagetitle")
+        head.set_margin_start(22)
+        head.set_margin_top(20)
+        head.set_margin_bottom(12)
+        side.pack_start(head, False, False, 0)
+        side.pack_start(self.sidebar, True, True, 0)
+        for key, title, icon in PAGES:
+            row = Gtk.ListBoxRow()
+            row.key = key
+            rb = Gtk.Box(spacing=12)
+            rb.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+            rb.pack_start(label(title), True, True, 0)
+            row.add(rb)
+            self.sidebar.add(row)
+            page = makers[key]()
+            self.pages[key] = page
+            self.stack.add_named(page, key)
+        self.sidebar.connect("row-selected", self.on_row)
+        box.pack_start(side, False, False, 0)
+        box.pack_start(self.stack, True, True, 0)
+        win.show_all()
+        self.sidebar.select_row(self.sidebar.get_row_at_index(0))
+
+    def on_row(self, lb, row):
+        if row is None:
+            return
+        self.stack.set_visible_child_name(row.key)
+        self.pages[row.key].shown()
+
+    def select(self, key):
+        for row in self.sidebar.get_children():
+            if row.key == key:
+                self.sidebar.select_row(row)
+
+
+def apply_saved():
+    """Apply keyboard and display settings at login."""
+    data = cfg.load()
+    if data["keyboard"]:
+        run(["setxkbmap", data["keyboard"]], timeout=10)
+    if ":" in data["display_mode"]:
+        out, mode = data["display_mode"].split(":", 1)
+        run(["xrandr", "--output", out, "--mode", mode], timeout=10)
+
+
+if __name__ == "__main__":
+    if "--apply" in sys.argv:
+        apply_saved()
+        sys.exit(0)
+    sys.exit(SettingsApp().run(sys.argv))

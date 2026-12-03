@@ -5,15 +5,18 @@ export XDG_SESSION_DESKTOP=keystone
 
 xsetroot -solid "#14161c" -cursor_name left_ptr
 setxkbmap gb 2>/dev/null || true
+/usr/bin/keystone-settings --apply 2>/dev/null || true
 
 /usr/bin/keystone-wm &
 WM=$!
 sleep 0.4
 
-# Effects engine (shadows, rounded corners, fades). Skip it with the boot
-# option "noeffects" or by creating ~/.config/keystone/noeffects
-if ! grep -qw noeffects /proc/cmdline && [ ! -e "$HOME/.config/keystone/noeffects" ]; then
-  picom -b --config /etc/xdg/picom.conf 2>/tmp/picom.log
+# Effects engine (shadows, rounded corners, fades). Turn it off in
+# Settings > Effects, or with the boot option "noeffects".
+EFFECTS=$(python3 -c 'import sys; sys.path.insert(0, "/usr/lib/keystone"); import settings; print("yes" if settings.load()["effects"] else "no")' 2>/dev/null || echo yes)
+if [ "$EFFECTS" = yes ] && ! grep -qw noeffects /proc/cmdline && [ ! -e "$HOME/.config/keystone/noeffects" ]; then
+  PICOM_CONF=$(python3 -c 'import sys; sys.path.insert(0, "/usr/lib/keystone"); import settings; print(settings.picom_config())' 2>/dev/null || echo /etc/xdg/picom.conf)
+  picom -b --config "$PICOM_CONF" 2>/tmp/picom.log
   sleep 1
 fi
 

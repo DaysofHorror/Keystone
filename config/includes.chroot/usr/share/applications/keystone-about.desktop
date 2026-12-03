@@ -3,5 +3,5 @@ Type=Application
 Name=About Keystone
 Comment=Version and system information
 Exec=keystone-about
-Icon=help-about-symbolic
+Icon=help-about
 Categories=System;

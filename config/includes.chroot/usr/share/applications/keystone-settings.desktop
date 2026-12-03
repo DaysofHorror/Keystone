@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Wallpaper, dock, effects, Wi-Fi, sound, display and keyboard
+Exec=keystone-settings
+Icon=preferences-system
+Categories=Settings;System;
+Keywords=wallpaper;wifi;sound;display;resolution;keyboard;dock;effects;
