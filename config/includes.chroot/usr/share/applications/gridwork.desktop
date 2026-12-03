@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Gridwork
+GenericName=Spreadsheet
+Comment=Spreadsheets in the style of Excel: formulas, charts, .xlsx files
+Exec=gridwork %F
+Icon=gridwork
+Terminal=false
+Categories=Office;Spreadsheet;
+Keywords=excel;spreadsheet;xlsx;csv;budget;sheet;
+MimeType=application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;text/csv;application/vnd.ms-excel.sheet.macroEnabled.12;
+StartupWMClass=gridwork

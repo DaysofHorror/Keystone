@@ -16,6 +16,7 @@ DEFAULT_DOCK_APPS = [
     "pcmanfm.desktop",
     "keystone-terminal.desktop",
     "org.xfce.mousepad.desktop",
+    "gridwork.desktop",
     "keystone-settings.desktop",
     "keystone-about.desktop",
 ]

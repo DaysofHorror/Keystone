@@ -124,6 +124,14 @@ def install_packages(root):
     return missing
 
 
+def refresh_caches():
+    """Let the launcher and file manager see new apps and icons."""
+    for cmd in (["update-desktop-database", "-q", "/usr/share/applications"],
+                ["gtk-update-icon-cache", "-q", "-f", "/usr/share/icons/hicolor"]):
+        if shutil.which(cmd[0]):
+            subprocess.run(cmd, capture_output=True)
+
+
 def migrate_login():
     """Old installs logged in on the text console; move that to the login screen."""
     if not shutil.which("lightdm"):
@@ -219,6 +227,7 @@ def apply(source, commit):
         copy_files(root)
         install_packages(root)
         migrate_login()
+        refresh_caches()
         refresh_splash()
         setup_grub()
         version = open(version_file).read().strip() if os.path.exists(version_file) else "0.1"
