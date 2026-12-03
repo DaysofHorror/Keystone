@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=KeyOBS
+GenericName=Screen Recorder
+Comment=Record your screen and your computer's sound
+Exec=keyobs
+Icon=keyobs
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=record;screen;capture;obs;video;screencast;
+StartupWMClass=keyobs
+Actions=toggle;
+
+[Desktop Action toggle]
+Name=Start or stop recording
+Exec=keyobs --toggle

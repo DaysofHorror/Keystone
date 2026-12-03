@@ -34,7 +34,24 @@ window#topbar.solid { background-color: #0c0e14; }
 }
 #topbar button:hover { background-color: rgba(255,255,255,0.12); }
 #topbar button image { color: #f2f2f2; }
+#topbar button.rec { background-color: #e5484d; padding: 2px 12px; }
+#topbar button.rec:hover { background-color: #f05a5f; }
+#topbar button.rec label { color: #ffffff; font-weight: 700; }
 """
+
+REC_STATE = os.path.expanduser("~/.cache/keyobs/state.json")
+
+
+def recording_start():
+    """Start time of a KeyOBS recording in progress, or None."""
+    try:
+        import json
+        with open(REC_STATE) as f:
+            st = json.load(f)
+        os.kill(int(st["pid"]), 0)
+        return float(st["start"])
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 class Arch(Gtk.DrawingArea):
@@ -86,6 +103,15 @@ class TopBar(Gtk.Window):
         bar.set_center_widget(self.clock)
 
         right = Gtk.Box(spacing=0)
+        self.rec_btn = Gtk.Button()
+        self.rec_label = Gtk.Label()
+        self.rec_btn.add(self.rec_label)
+        self.rec_btn.get_style_context().add_class("rec")
+        self.rec_btn.set_tooltip_text("Recording - click to stop (Super+Shift+R)")
+        self.rec_btn.set_no_show_all(True)
+        self.rec_label.show()
+        self.rec_btn.connect("clicked", lambda *_: spawn(["keyobs", "--stop"]))
+        right.pack_start(self.rec_btn, False, False, 6)
         for icon, tip, cmd in (
                 ("network-wireless-symbolic", "Wi-Fi & network", ["keystone-settings", "--page", "wifi"]),
                 ("audio-volume-high-symbolic", "Sound", ["keystone-settings", "--page", "sound"]),
@@ -147,6 +173,16 @@ class TopBar(Gtk.Window):
             hm = f"{(t.tm_hour % 12) or 12}:{t.tm_min:02d} {'am' if t.tm_hour < 12 else 'pm'}"
         self.clock.set_text(time.strftime("%a ", t) + str(t.tm_mday)
                             + time.strftime(" %b   ", t) + hm)
+        start = recording_start()
+        if start is None:
+            self.rec_btn.hide()
+        else:
+            secs = int(time.time() - start)
+            m, sec = divmod(secs, 60)
+            h, m = divmod(m, 60)
+            self.rec_label.set_text("\u25cf  " + (f"{h}:{m:02d}:{sec:02d}" if h
+                                                  else f"{m}:{sec:02d}"))
+            self.rec_btn.show()
         return True
 
     def refresh_title(self):

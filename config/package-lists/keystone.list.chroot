@@ -56,6 +56,9 @@ python3-xlib
 python3-gi
 python3-gi-cairo
 python3-openpyxl
+xdg-user-dirs
+pulseaudio-utils
+ffmpeg
 gir1.2-gtk-3.0
 gir1.2-vte-2.91
 adwaita-icon-theme

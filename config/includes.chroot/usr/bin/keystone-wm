@@ -9,6 +9,7 @@ A small reparenting X11 window manager written from scratch with python-xlib.
   * Alt + left-drag moves, Alt + right-drag resizes
   * Click to focus, Alt+Tab switching, Alt+F4 close
   * Super opens the launcher, Ctrl+Alt+T opens the terminal
+  * Super+Shift+R starts or stops a KeyOBS screen recording
   * Super+Up maximise, Super+Down minimise, Super+D show desktop
   * Enough EWMH for the panel, GTK and Firefox (fullscreen video works)
 """
@@ -220,7 +221,7 @@ class WM:
             return self.d.keysym_to_keycode(XK.string_to_keysym(name))
         self.kc = {n: kc(n) for n in
                    ("F4", "Tab", "t", "Super_L", "Super_R", "Up", "Down",
-                    "d", "e", "l", "Alt_L", "Alt_R", "Escape",
+                    "d", "e", "l", "r", "Alt_L", "Alt_R", "Escape",
                     "XF86AudioRaiseVolume", "XF86AudioLowerVolume", "XF86AudioMute",
                     "XF86AudioMicMute", "XF86MonBrightnessUp", "XF86MonBrightnessDown")}
         M1, M4, C = X.Mod1Mask, X.Mod4Mask, X.ControlMask
@@ -233,6 +234,7 @@ class WM:
             (M4, self.kc["d"]): self.show_desktop,
             (M4, self.kc["e"]): lambda: spawn(FILES),
             (M4, self.kc["l"]): lambda: spawn(["keystone-lock"]),
+            (M4 | X.ShiftMask, self.kc["r"]): lambda: spawn(["keyobs", "--toggle"]),
             (0, self.kc["XF86AudioRaiseVolume"]): lambda: spawn(["keystone-osd", "volume", "up"]),
             (0, self.kc["XF86AudioLowerVolume"]): lambda: spawn(["keystone-osd", "volume", "down"]),
             (0, self.kc["XF86AudioMute"]): lambda: spawn(["keystone-osd", "volume", "mute"]),

@@ -17,6 +17,7 @@ DEFAULT_DOCK_APPS = [
     "keystone-terminal.desktop",
     "org.xfce.mousepad.desktop",
     "gridwork.desktop",
+    "keyobs.desktop",
     "keystone-settings.desktop",
     "keystone-about.desktop",
 ]
