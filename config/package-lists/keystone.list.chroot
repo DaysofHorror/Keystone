@@ -80,6 +80,7 @@ firmware-atheros
 
 # --- Sound ---
 pipewire-audio
+dbus-user-session
 firmware-sof-signed
 firmware-intel-sound
 alsa-ucm-conf
