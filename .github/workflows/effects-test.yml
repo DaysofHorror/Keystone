@@ -1,0 +1,36 @@
+name: Test effects
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [effects-test]
+
+permissions:
+  contents: write
+
+jobs:
+  effects:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates picom xvfb x11-xserver-utils \
+            ffmpeg python3 python3-gi gir1.2-gtk-3.0 fonts-inter fonts-dejavu-core dbus-x11
+      - uses: actions/checkout@v4
+      - name: Picom version
+        run: picom --version
+      - name: Film a window opening and closing
+        run: sh tests/effects_test.sh effects
+      - name: Publish results to the effects-shots branch
+        if: always()
+        run: |
+          cd effects
+          rm -f film.mp4.part
+          git init -q -b effects-shots
+          git config user.name "keystone-bot"
+          git config user.email "bot@localhost"
+          git add -A
+          git commit -q -m "Effects test for ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" effects-shots
