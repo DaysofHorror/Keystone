@@ -11,6 +11,7 @@
 Settings > Updates runs this for you.
 """
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -111,6 +112,32 @@ def installed(pkg):
     return p.stdout.strip() == "installed"
 
 
+KEYSTONE_SOURCES = "/etc/apt/sources.list.d/keystone.sources"
+
+
+def has_candidate(pkg):
+    p = subprocess.run(["apt-cache", "policy", pkg], capture_output=True, text=True)
+    m = re.search(r"Candidate:\s*(\S+)", p.stdout)
+    return bool(m) and m.group(1) != "(none)"
+
+
+def enable_all_sections():
+    """Make sure apt can see contrib, non-free and non-free-firmware (sound and Wi-Fi
+    firmware live there)."""
+    with open(KEYSTONE_SOURCES, "w") as f:
+        f.write("# Added by Keystone Updates so firmware packages can be installed.\n"
+                "Types: deb\n"
+                "URIs: http://deb.debian.org/debian\n"
+                "Suites: trixie trixie-updates\n"
+                "Components: main contrib non-free non-free-firmware\n"
+                "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n\n"
+                "Types: deb\n"
+                "URIs: http://security.debian.org/debian-security\n"
+                "Suites: trixie-security\n"
+                "Components: main contrib non-free non-free-firmware\n"
+                "Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg\n")
+
+
 def install_packages(root):
     missing = [p for p in wanted_packages(root) if not installed(p)]
     if not missing:
@@ -119,6 +146,11 @@ def install_packages(root):
     say("Installing new packages: " + ", ".join(missing))
     env = {"DEBIAN_FRONTEND": "noninteractive"}
     run(["apt-get", "update"], env)
+    unknown = [p for p in missing if not has_candidate(p)]
+    if unknown:
+        say("Turning on Debian's firmware and extra software sections for: " + ", ".join(unknown))
+        enable_all_sections()
+        run(["apt-get", "update"], env)
     if run(["apt-get", "install", "-y", "--no-install-recommends"] + missing, env) != 0:
         say("Some packages could not be installed (check your internet connection).")
     return missing

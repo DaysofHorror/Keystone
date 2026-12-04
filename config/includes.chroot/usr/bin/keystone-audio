@@ -1,0 +1,260 @@
+#!/usr/bin/env python3
+"""Keystone sound helper.
+
+  keystone-audio start            make sure the sound service runs (at login)
+  keystone-audio check            print what's working, as JSON
+  keystone-audio fix              restart the sound service, unmute, sensible volume
+  keystone-audio play NAME        play a system sound (login, message, volume, plug, unplug, ...)
+  keystone-audio test             play a test sound even if system sounds are off
+  keystone-audio driver MODE      (as root) MODE = auto | sof | hda   - needs a restart
+"""
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, "/usr/lib/keystone")
+try:
+    import settings as cfg
+except ImportError:  # pragma: no cover
+    cfg = None
+
+SOUNDS = "/usr/share/sounds/freedesktop/stereo"
+EVENTS = {
+    "login": "desktop-login", "logout": "desktop-logout", "message": "message-new-instant",
+    "volume": "audio-volume-change", "plug": "power-plug", "unplug": "power-unplug",
+    "device-added": "device-added", "device-removed": "device-removed",
+    "capture": "screen-capture", "complete": "complete", "bell": "bell",
+    "test": "front-center",
+}
+MODPROBE = "/etc/modprobe.d/keystone-audio.conf"
+FIRST_RUN = os.path.expanduser("~/.config/keystone/audio-ready")
+
+
+def run(cmd, timeout=6):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return p.returncode, p.stdout + p.stderr
+    except (OSError, subprocess.SubprocessError) as e:
+        return 1, str(e)
+
+
+def service_running():
+    return run(["wpctl", "status"], timeout=4)[0] == 0
+
+
+def start_service():
+    if service_running():
+        return True
+    run(["systemctl", "--user", "start", "pipewire.socket", "pipewire-pulse.socket",
+         "pipewire.service", "pipewire-pulse.service", "wireplumber.service"], timeout=15)
+    for _ in range(20):
+        if service_running():
+            return True
+        time.sleep(0.25)
+    # no systemd user session: start the programs directly
+    for prog in ("pipewire", "pipewire-pulse", "wireplumber"):
+        if shutil.which(prog) and run(["pgrep", "-u", str(os.getuid()), "-x", prog])[0] != 0:
+            subprocess.Popen([prog], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
+            time.sleep(0.4)
+    for _ in range(20):
+        if service_running():
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def cards():
+    out = []
+    try:
+        with open("/proc/asound/cards") as f:
+            for line in f:
+                m = re.match(r"\s*(\d+)\s+\[(\S+)\s*\]:\s*(.*)", line)
+                if m:
+                    out.append(m.group(3).strip())
+    except OSError:
+        pass
+    return out
+
+
+def volume_state():
+    rc, out = run(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"])
+    m = re.search(r"Volume:\s*([\d.]+)", out)
+    if rc != 0 or not m:
+        return None, None
+    return round(float(m.group(1)) * 100), "MUTED" in out
+
+
+def output_name():
+    rc, out = run(["wpctl", "inspect", "@DEFAULT_AUDIO_SINK@"])
+    m = re.search(r'node\.description = "([^"]+)"', out)
+    if m:
+        return m.group(1)
+    m = re.search(r'node\.nick = "([^"]+)"', out)
+    return m.group(1) if m else None
+
+
+def driver_mode():
+    try:
+        with open(MODPROBE) as f:
+            text = f.read()
+    except OSError:
+        return "auto"
+    m = re.search(r"dsp_driver=(\d)", text)
+    return {"1": "hda", "3": "sof"}.get(m.group(1) if m else "", "auto")
+
+
+def check():
+    vol, muted = volume_state() if service_running() else (None, None)
+    info = {
+        "cards": cards(),
+        "service": service_running(),
+        "output": output_name() if service_running() else None,
+        "volume": vol,
+        "muted": muted,
+        "dummy": False,
+        "sof_firmware": bool(glob.glob("/lib/firmware/intel/sof*") or
+                             glob.glob("/usr/lib/firmware/intel/sof*")),
+        "driver_mode": driver_mode(),
+        "sof_loaded": os.path.isdir("/sys/module/snd_sof"),
+    }
+    if info["output"] and ("Dummy" in info["output"] or "dummy" in info["output"]):
+        info["dummy"] = True
+    if not info["cards"]:
+        info["problem"] = "no-card"
+        info["summary"] = ("No sound card was found. The sound chip needs a different driver "
+                           "or its firmware.")
+    elif not info["service"]:
+        info["problem"] = "no-service"
+        info["summary"] = "The sound card is there, but the sound service isn't running."
+    elif info["dummy"] or not info["output"]:
+        info["problem"] = "no-output"
+        info["summary"] = "The sound service can't use the sound card."
+    elif muted or (vol is not None and vol == 0):
+        info["problem"] = "muted"
+        info["summary"] = "Sound is muted or turned right down."
+    else:
+        info["problem"] = None
+        info["summary"] = f"Working: {info['output']}"
+    return info
+
+
+def fix():
+    run(["systemctl", "--user", "restart", "wireplumber.service", "pipewire-pulse.service",
+         "pipewire.service"], timeout=20)
+    time.sleep(1.5)
+    start_service()
+    time.sleep(0.5)
+    run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+    vol, _m = volume_state()
+    if vol is not None and vol < 20:
+        run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.6"])
+    # unmute the card's own switches too, in case they start muted
+    if shutil.which("amixer"):
+        for control in ("Master", "Speaker", "Headphone", "PCM"):
+            run(["amixer", "-q", "sset", control, "unmute"])
+    return check()
+
+
+def first_login():
+    """Once per user: unmute and set a sensible volume."""
+    if os.path.exists(FIRST_RUN):
+        return
+    for _ in range(20):
+        vol, muted = volume_state()
+        if vol is not None:
+            break
+        time.sleep(0.5)
+    else:
+        return
+    run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"])
+    if vol < 20:
+        run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", "0.6"])
+    os.makedirs(os.path.dirname(FIRST_RUN), exist_ok=True)
+    open(FIRST_RUN, "w").close()
+
+
+def sounds_on():
+    if cfg is None:
+        return True
+    try:
+        return bool(cfg.load().get("system_sounds", True))
+    except Exception:  # noqa: BLE001
+        return True
+
+
+def play(name, force=False):
+    if not force and not sounds_on():
+        return
+    base = EVENTS.get(name, name)
+    path = None
+    for ext in (".oga", ".ogg", ".wav"):
+        for folder in (SOUNDS, "/usr/share/sounds/freedesktop/stereo",
+                       "/usr/share/sounds/alsa"):
+            cand = os.path.join(folder, base + ext)
+            if os.path.exists(cand):
+                path = cand
+                break
+        if path:
+            break
+    if not path and name == "test":
+        for cand in ("/usr/share/sounds/alsa/Front_Center.wav",
+                     os.path.join(SOUNDS, "complete.oga")):
+            if os.path.exists(cand):
+                path = cand
+                break
+    if not path:
+        return
+    for player in (["pw-play"], ["paplay"], ["aplay", "-q"]):
+        if shutil.which(player[0]):
+            subprocess.Popen(player + [path], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+            return
+
+
+def set_driver(mode):
+    if os.geteuid() != 0:
+        print("This needs to be run as root.")
+        return 1
+    if mode == "auto":
+        if os.path.exists(MODPROBE):
+            os.remove(MODPROBE)
+    else:
+        value = {"hda": "1", "sof": "3"}[mode]
+        with open(MODPROBE, "w") as f:
+            f.write("# Chosen in Keystone Settings > Sound. Delete this file to go back to automatic.\n"
+                    f"options snd-intel-dspcfg dsp_driver={value}\n")
+    if shutil.which("update-initramfs"):
+        subprocess.run(["update-initramfs", "-u"], check=False)
+    print(f"Sound driver set to {mode}. Restart the computer to use it.")
+    return 0
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "check"
+    if cmd == "start":
+        start_service()
+        first_login()
+    elif cmd == "check":
+        print(json.dumps(check(), indent=1))
+    elif cmd == "fix":
+        print(json.dumps(fix(), indent=1))
+    elif cmd == "play" and len(argv) > 2:
+        play(argv[2])
+    elif cmd == "test":
+        play("test", force=True)
+    elif cmd == "driver" and len(argv) > 2 and argv[2] in ("auto", "sof", "hda"):
+        return set_driver(argv[2])
+    else:
+        print(__doc__)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

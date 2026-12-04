@@ -11,6 +11,9 @@ setxkbmap gb 2>/dev/null || true
 WM=$!
 sleep 0.4
 
+# Sound: make sure the sound service is running (and not muted the first time)
+/usr/bin/keystone-audio start >/dev/null 2>&1 &
+
 # Notifications (pop-ups top-right)
 /usr/bin/keystone-notify &
 
@@ -40,5 +43,6 @@ fi
 /usr/bin/keystone-desktop &
 /usr/bin/keystone-topbar &
 /usr/bin/keystone-dock &
+(sleep 3; /usr/bin/keystone-audio play login) >/dev/null 2>&1 &
 
 wait $WM

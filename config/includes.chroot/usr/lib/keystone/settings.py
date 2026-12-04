@@ -34,6 +34,7 @@ DEFAULTS = {
     "corners": True,
     "fades": True,
     "animations": True,
+    "system_sounds": True,
     "keyboard": "gb",
     "display_mode": "",
     "lock_idle": 10,

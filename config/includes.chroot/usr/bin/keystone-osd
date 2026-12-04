@@ -51,6 +51,12 @@ def volume(action):
         run(["wpctl", "set-volume", sink, "5%-"])
     elif action == "mute":
         run(["wpctl", "set-mute", sink, "toggle"])
+    if action != "mute":
+        try:
+            subprocess.Popen(["keystone-audio", "play", "volume"], stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass
     out = run(["wpctl", "get-volume", sink])
     m = re.search(r"Volume:\s*([\d.]+)", out)
     pct = round(float(m.group(1)) * 100) if m else 0

@@ -8,6 +8,7 @@
   keystone-settings --apply        apply saved keyboard and display settings
                                    (run by the session at login, no window)
 """
+import json
 import os
 import platform
 import re
@@ -583,10 +584,46 @@ class NetworkPage(Page):
 
 # --------------------------------------------------------------------- Sound
 class SoundPage(Page):
-    def __init__(self):
+    def __init__(self, win=None):
         super().__init__("Sound")
+        self.win = win
         self.updating = False
         self.controls = {}
+        self.heading("Sound check")
+        c = card()
+        self.status_icon = Gtk.Image()
+        self.status = label("Checking…", wrap=True)
+        row = Gtk.Box(spacing=10)
+        row.pack_start(self.status_icon, False, False, 0)
+        row.pack_start(self.status, True, True, 0)
+        c.add(row)
+        self.detail = label("", "sub", wrap=True)
+        c.add(self.detail)
+        btns = Gtk.Box(spacing=8)
+        test = Gtk.Button(label="Play test sound")
+        test.connect("clicked", lambda *_: spawn(["keystone-audio", "test"]))
+        self.fix_btn = Gtk.Button(label="Fix sound")
+        self.fix_btn.get_style_context().add_class("accent")
+        self.fix_btn.connect("clicked", self.on_fix)
+        btns.pack_start(test, False, False, 0)
+        btns.pack_start(self.fix_btn, False, False, 0)
+        c.add(btns)
+        self.add(c)
+        self.driver_card = card()
+        self.driver_card.add(label("If there's still no sound card after restarting, try the other "
+                                   "sound driver. Your Dell's sound chip can use either; one "
+                                   "usually works better. Each change needs a restart.",
+                                   "sub", wrap=True))
+        self.driver_combo = Gtk.ComboBoxText()
+        for mode, text in (("auto", "Automatic (recommended)"),
+                           ("hda", "Classic driver (HDA)"),
+                           ("sof", "Intel driver (SOF)")):
+            self.driver_combo.append(mode, text)
+        apply_btn = Gtk.Button(label="Use this driver")
+        apply_btn.connect("clicked", self.on_driver)
+        self.driver_card.add(setting_row("Sound driver", None, self.driver_combo))
+        self.driver_card.add(apply_btn)
+        self.add(self.driver_card)
         for target, title in (("@DEFAULT_AUDIO_SINK@", "Output"),
                               ("@DEFAULT_AUDIO_SOURCE@", "Input (microphone)")):
             self.heading(title)
@@ -603,13 +640,72 @@ class SoundPage(Page):
             self.controls[target] = (scale, mute)
         self.note = label("", "dim", wrap=True)
         self.add(self.note)
+        self.heading("System sounds")
+        c3 = card()
+        c3.add(setting_row("Play system sounds",
+                           "Log-in chime, notifications, volume keys, charger plugged in",
+                           switch(cfg.load().get("system_sounds", True),
+                                  lambda v: cfg.save(system_sounds=v))))
+        self.add(c3)
         adv = Gtk.Button(label="Advanced sound settings")
         adv.set_halign(Gtk.Align.START)
         adv.set_margin_top(8)
         adv.connect("clicked", lambda *_: spawn(["pavucontrol"]))
         self.add(adv)
 
+    def run_check(self, cmd="check"):
+        def done(rc, out):
+            try:
+                info = json.loads(out[out.index("{"):])
+            except ValueError:
+                info = {"problem": "unknown", "summary": "Couldn't check the sound."}
+            self.show_check(info)
+            self.refresh_volumes()
+        self.status.set_text("Fixing…" if cmd == "fix" else "Checking…")
+        run_async(["keystone-audio", cmd], done, timeout=40)
+
+    def show_check(self, info):
+        ok = not info.get("problem")
+        self.status_icon.set_from_icon_name("emblem-ok-symbolic" if ok else
+                                            "dialog-warning-symbolic", Gtk.IconSize.DND)
+        self.status.set_markup(f"<b>{GLib.markup_escape_text(info.get('summary', ''))}</b>")
+        bits = []
+        cards = info.get("cards") or []
+        bits.append("Sound card: " + (", ".join(cards) if cards else "none found"))
+        bits.append("Sound service: " + ("running" if info.get("service") else "not running"))
+        if info.get("volume") is not None:
+            bits.append(f"Volume: {info['volume']}%" + (" (muted)" if info.get("muted") else ""))
+        if not cards and not info.get("sof_firmware"):
+            bits.append("Sound firmware isn't installed yet - run Updates, then restart.")
+        self.detail.set_text("\n".join(bits))
+        self.fix_btn.set_visible(not ok)
+        self.driver_card.set_visible(not cards or info.get("driver_mode", "auto") != "auto")
+        self.driver_combo.set_active_id(info.get("driver_mode", "auto"))
+
+    def on_fix(self, *_):
+        self.run_check("fix")
+
+    def on_driver(self, *_):
+        mode = self.driver_combo.get_active_id() or "auto"
+        pw = ask_password(self.get_toplevel(), "Changing the sound driver needs your password.")
+        if not pw:
+            return
+        lines = []
+
+        def done(rc):
+            if rc == 0:
+                self.status.set_markup("<b>Sound driver changed. Restart the computer to use "
+                                       "it.</b>")
+            elif rc == 2:
+                self.status.set_markup("<b>That password wasn't right.</b>")
+            else:
+                self.status.set_text("Couldn't change the driver: " + " ".join(lines[-2:]))
+        run_as_admin(["/usr/bin/keystone-audio", "driver", mode], pw, lines.append, done)
+
     def shown(self):
+        self.run_check()
+
+    def refresh_volumes(self):
         self.updating = True
         missing = []
         for target, (scale, mute) in self.controls.items():
@@ -1257,7 +1353,7 @@ class SettingsApp(Gtk.Application):
         self.pages = {}
         makers = {
             "appearance": AppearancePage, "dock": DockPage, "effects": EffectsPage,
-            "wifi": lambda: NetworkPage(win), "sound": SoundPage,
+            "wifi": lambda: NetworkPage(win), "sound": lambda: SoundPage(win),
             "display": lambda: DisplayPage(win), "keyboard": KeyboardPage,
             "login": lambda: LoginPage(win), "updates": lambda: UpdatesPage(win),
             "about": AboutPage,

@@ -5,6 +5,7 @@ Implements the standard org.freedesktop.Notifications service, so Firefox,
 the battery warnings and the volume/brightness keys all appear here.
 A "value" hint (0-100) shows a progress bar (used for volume/brightness).
 """
+import subprocess
 import sys
 
 import gi
@@ -207,6 +208,15 @@ class Server:
         else:
             nid = self.next_id
             self.next_id += 1
+            quiet = hints.get("suppress-sound") or "value" in hints or \
+                hints.get("x-keystone-osd") or str(hints.get("urgency", 1)) == "0"
+            if not quiet:
+                try:
+                    subprocess.Popen(["keystone-audio", "play", "message"],
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                     start_new_session=True)
+                except OSError:
+                    pass
             self.bubbles[nid] = Bubble(self, nid)
             self.order.append(nid)
             while len(self.order) > MAX_VISIBLE:

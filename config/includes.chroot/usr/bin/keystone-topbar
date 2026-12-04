@@ -216,6 +216,10 @@ class TopBar(Gtk.Window):
             return True
         status = read("status")
         charging = status in ("Charging", "Full")
+        plugged = status not in ("Discharging", "")
+        if getattr(self, "was_plugged", None) is not None and plugged != self.was_plugged:
+            spawn(["keystone-audio", "play", "plug" if plugged else "unplug"])
+        self.was_plugged = plugged
         level = min(100, max(0, int(round(pct / 10.0)) * 10))
         icon = f"battery-level-{level}{'-charging' if charging else ''}-symbolic"
         if status == "Full":

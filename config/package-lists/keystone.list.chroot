@@ -80,6 +80,13 @@ firmware-atheros
 
 # --- Sound ---
 pipewire-audio
+firmware-sof-signed
+firmware-intel-sound
+alsa-ucm-conf
+alsa-utils
+wireplumber
+pipewire-pulse
+sound-theme-freedesktop
 pavucontrol
 
 # --- Starter apps (to be replaced by our own over time) ---
