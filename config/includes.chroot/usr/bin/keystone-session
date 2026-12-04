@@ -25,6 +25,9 @@ if [ -n "$XDG_SEAT_PATH" ] && command -v xss-lock >/dev/null 2>&1; then
   xss-lock -- /usr/bin/keystone-lock &
 fi
 
+# Crisp text everywhere (Firefox and other non-GTK apps read these).
+[ -f /etc/X11/Xresources/keystone ] && xrdb -merge /etc/X11/Xresources/keystone 2>/dev/null
+
 # Effects engine (shadows, rounded corners, fades). Turn it off in
 # Settings > Effects, or with the boot option "noeffects".
 EFFECTS=$(python3 -c 'import sys; sys.path.insert(0, "/usr/lib/keystone"); import settings; print("yes" if settings.load()["effects"] else "no")' 2>/dev/null || echo yes)

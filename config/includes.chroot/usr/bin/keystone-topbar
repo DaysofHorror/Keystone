@@ -22,11 +22,11 @@ import settings as cfg  # noqa: E402
 HEIGHT = 34
 
 CSS = b"""
-window#topbar { background-color: rgba(10, 12, 18, 0.55); }
+window#topbar { background-color: rgba(14, 16, 22, 0.96); border-bottom: 1px solid rgba(255,255,255,0.06); }
 window#topbar.solid { background-color: #0c0e14; }
 #topbar label { color: #f2f2f2; font-family: Inter, DejaVu Sans; }
 #topbar .clock { font-weight: 600; font-size: 10.5pt; }
-#topbar .apptitle { color: rgba(255,255,255,0.75); font-weight: 600; }
+#topbar .apptitle { color: #e4e6ea; font-weight: 600; }
 #topbar button {
   background-image: none; background-color: transparent; border: none;
   box-shadow: none; padding: 2px 10px; border-radius: 8px; min-height: 0;

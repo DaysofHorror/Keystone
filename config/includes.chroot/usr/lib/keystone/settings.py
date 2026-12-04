@@ -33,6 +33,7 @@ DEFAULTS = {
     "shadows": True,
     "corners": True,
     "fades": True,
+    "animations": True,
     "keyboard": "gb",
     "display_mode": "",
     "lock_idle": 10,
@@ -108,6 +109,7 @@ def write_picom_config(data=None):
     except OSError:
         text = ""
     lines = []
+    skipping = False
     for line in text.splitlines():
         s = line.strip()
         if s.startswith("shadow =") and not data["shadows"]:
@@ -116,6 +118,12 @@ def write_picom_config(data=None):
             line = "fading = false;"
         elif s.startswith("corner-radius =") and not data["corners"]:
             line = "corner-radius = 0;"
+        if s.startswith("animations =") and not data.get("animations", True):
+            skipping = True
+        if skipping:
+            if s == ");":
+                skipping = False
+            continue
         lines.append(line)
     os.makedirs(DIR, exist_ok=True)
     with open(PICOM_USER, "w") as f:
@@ -124,4 +132,9 @@ def write_picom_config(data=None):
 
 
 def picom_config():
-    return PICOM_USER if os.path.exists(PICOM_USER) else PICOM_SYSTEM
+    """Always rebuild from the system file, so updates (like new animations) reach
+    everyone, with their own switches applied on top."""
+    try:
+        return write_picom_config()
+    except OSError:
+        return PICOM_SYSTEM

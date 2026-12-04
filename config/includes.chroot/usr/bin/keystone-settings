@@ -382,7 +382,9 @@ class EffectsPage(Page):
         self.subs = []
         for key, title, sub in (("shadows", "Window shadows", "Soft shadows under windows"),
                                 ("corners", "Rounded corners", "Round the corners of windows"),
-                                ("fades", "Fade animations", "Windows fade in and out")):
+                                ("fades", "Fades", "Menus and pop-ups fade in and out"),
+                                ("animations", "Window animations",
+                                 "Windows zoom open and shrink away when closed")):
             sw = switch(data[key], lambda v, k=key: self.on_sub(k, v))
             sw.set_sensitive(data["effects"])
             self.subs.append(sw)
