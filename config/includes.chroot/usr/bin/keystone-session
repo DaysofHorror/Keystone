@@ -28,6 +28,10 @@ if [ -n "$XDG_SEAT_PATH" ] && command -v xss-lock >/dev/null 2>&1; then
   xss-lock -- /usr/bin/keystone-lock &
 fi
 
+# Apps installed from the Keystone Store (Flatpak) show up in the launcher and dock
+export XDG_DATA_DIRS="$HOME/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+dbus-update-activation-environment --systemd XDG_DATA_DIRS 2>/dev/null || true
+
 # Crisp text everywhere (Firefox and other non-GTK apps read these).
 [ -f /etc/X11/Xresources/keystone ] && xrdb -merge /etc/X11/Xresources/keystone 2>/dev/null
 

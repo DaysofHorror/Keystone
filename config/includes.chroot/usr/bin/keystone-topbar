@@ -143,25 +143,92 @@ class TopBar(Gtk.Window):
 
         use_css(CSS)
         self.place()
-        Gdk.Screen.get_default().connect("size-changed", lambda *_: self.place())
+        Gdk.Screen.get_default().connect("size-changed", lambda *_: (setattr(self, "strut_done", False), self.place()))
         self.connect("map-event", lambda *_: self.apply_strut())
         self.tick()
         GLib.timeout_add(1000, self.tick)
         GLib.timeout_add(500, self.refresh_title)
         self.refresh_battery()
         GLib.timeout_add_seconds(20, self.refresh_battery)
+        # slide away over maximised windows; back when the pointer reaches the top edge
+        self.shown = 1.0
+        self.target = 1.0
+        self.anim = None
+        self.edge_since = None
+        self.leave_at = 0.0
+        GLib.timeout_add(80, self.watch)
 
     def place(self):
         g = monitor_geometry()
         self.geom = g
         self.set_size_request(g.width, HEIGHT)
         self.resize(g.width, HEIGHT)
-        self.move(g.x, g.y)
-        self.apply_strut()
+        t = getattr(self, "shown", 1.0)
+        eased = 1 - (1 - t) ** 3
+        self.move(g.x, g.y - round((HEIGHT + 2) * (1 - eased)))
+        if not getattr(self, "strut_done", False):
+            self.apply_strut()
+
+    def menus_open(self):
+        return any(w is not self and w.get_visible() and w.get_mapped()
+                   for w in Gtk.Window.list_toplevels())
+
+    def watch(self):
+        try:
+            maxed, full = self.xs.active_state()
+            _s, px, py = Gdk.Display.get_default().get_default_seat().get_pointer() \
+                .get_position()
+        except Exception:  # noqa: BLE001
+            return True
+        now = time.monotonic()
+        g = self.geom
+        if not maxed or full:
+            want = 1.0
+            self.edge_since = None
+        else:
+            at_edge = py <= g.y + 1
+            over = self.target > 0.5 and py <= g.y + HEIGHT + 8
+            if at_edge:
+                self.edge_since = self.edge_since or now
+            else:
+                self.edge_since = None
+            if (self.edge_since and now - self.edge_since >= 0.25) or over or \
+                    self.menus_open():
+                want = 1.0
+                self.leave_at = now + 0.6
+            elif self.target > 0.5 and now < self.leave_at:
+                want = 1.0
+            else:
+                want = 0.0
+        if want != self.target:
+            self.slide(want)
+        return True
+
+    def slide(self, target):
+        self.target = target
+        self.anim_from = (self.shown, time.monotonic())
+        if self.anim is None:
+            self.anim = GLib.timeout_add(15, self.step)
+        if target > 0.5:
+            win = self.get_window()
+            if win is not None:
+                win.raise_()
+
+    def step(self):
+        start, t0 = self.anim_from
+        t = min(1.0, (time.monotonic() - t0) / 0.2)
+        self.shown = start + (self.target - start) * t
+        self.place()
+        if t >= 1.0:
+            self.shown = self.target
+            self.anim = None
+            return False
+        return True
 
     def apply_strut(self):
         win = self.get_window()
         if win is not None:
+            self.strut_done = True
             self.xs.set_strut(win.get_xid(), top=HEIGHT, x0=self.geom.x,
                               x1=self.geom.x + self.geom.width - 1)
 

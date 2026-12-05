@@ -151,8 +151,7 @@ class Store(Gtk.ApplicationWindow):
         for s in ("top", "start", "end"):
             getattr(top, f"set_margin_{s}")(18)
         top.set_margin_bottom(8)
-        self.back_btn = Gtk.Button()
-        self.back_btn.add(Gtk.Image.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.BUTTON))
+        self.back_btn = Gtk.Button(label="‹  Back")
         self.back_btn.set_tooltip_text("Back")
         self.back_btn.connect("clicked", lambda *_: self.go_back())
         self.back_btn.set_no_show_all(True)

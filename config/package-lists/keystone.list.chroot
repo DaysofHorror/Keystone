@@ -107,3 +107,7 @@ libnotify-bin
 libatk-bridge2.0-0t64
 libcups2t64
 libxkbcommon0
+flatpak
+xdg-desktop-portal
+xdg-desktop-portal-gtk
+desktop-file-utils

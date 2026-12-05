@@ -14,6 +14,7 @@ PICOM_SYSTEM = "/etc/xdg/picom.conf"
 DEFAULT_DOCK_APPS = [
     "firefox-esr.desktop",
     "stillwater.desktop",
+    "keystone-store.desktop",
     "pcmanfm.desktop",
     "keystone-terminal.desktop",
     "org.xfce.mousepad.desktop",

@@ -109,7 +109,7 @@ class WM:
         self.cycling = None
         self.super_alone = False
         self.cascade = 0
-        self.workarea = (0, 0, self.screen.width_in_pixels,
+        self.maxarea = self.workarea = (0, 0, self.screen.width_in_pixels,
                          self.screen.height_in_pixels)
 
         self.d.set_error_handler(self.on_x_error)
@@ -356,6 +356,8 @@ class WM:
                 left, right = max(left, s[0]), max(right, s[1])
                 top, bottom = max(top, s[2]), max(bottom, s[3])
         self.workarea = (left, top, sw - left - right, sh - top - bottom)
+        # maximised windows go right to the top: the top bar slides away over them
+        self.maxarea = (left, 0, sw - left - right, sh - bottom)
         self.root.change_property(self.A["_NET_WORKAREA"], Xatom.CARDINAL, 32,
                                   list(self.workarea))
         self.root.change_property(self.A["_NET_DESKTOP_GEOMETRY"], Xatom.CARDINAL,
@@ -364,7 +366,7 @@ class WM:
             if c.fullscreen:
                 self.move_resize(c, 0, 0, sw, sh)
             elif c.maximised:
-                self.move_resize(c, *self.workarea)
+                self.move_resize(c, *self.maxarea)
             elif c.snapped:
                 self.move_resize(c, *self.snap_rect(c.snapped))
 
@@ -375,7 +377,7 @@ class WM:
         return {"left": (x, y, hw, h), "right": (x + hw, y, w - hw, h),
                 "tl": (x, y, hw, hh), "tr": (x + hw, y, w - hw, hh),
                 "bl": (x, y + hh, hw, h - hh), "br": (x + hw, y + hh, w - hw, h - hh),
-                "max": (x, y, w, h)}[zone]
+                "max": self.maxarea}[zone]
 
     def snap(self, c, zone):
         if c.fullscreen:
@@ -393,10 +395,19 @@ class WM:
         self.move_resize(c, *self.snap_rect(zone))
         self.set_net_state(c)
 
+    def on_screen(self, geom):
+        """Keep a window's restore position fully on screen."""
+        x, y, w, h = geom
+        wx, wy, ww, wh = self.workarea
+        w, h = min(w, ww), min(h, wh)
+        x = max(wx, min(x, wx + ww - w))
+        y = max(wy, min(y, wy + wh - h))
+        return (x, y, w, h)
+
     def unsnap(self, c):
         c.snapped = None
         if c.restore:
-            self.move_resize(c, *c.restore)
+            self.move_resize(c, *self.on_screen(c.restore))
         self.set_net_state(c)
 
     def snap_active(self, side):
@@ -800,7 +811,7 @@ class WM:
                 c.restore = (c.x, c.y, c.w, c.h)
             c.snapped = None
             c.maximised = True
-            self.move_resize(c, *self.workarea)
+            self.move_resize(c, *self.maxarea)
         self.set_net_state(c)
 
     def set_fullscreen(self, c, on):
@@ -816,7 +827,7 @@ class WM:
         else:
             c.fullscreen = False
             if c.maximised:
-                self.move_resize(c, *self.workarea)
+                self.move_resize(c, *self.maxarea)
             elif c.restore:
                 self.move_resize(c, *c.restore)
             self.raise_client(c)
@@ -877,7 +888,7 @@ class WM:
     def start_drag(self, c, mode, ev, edges=""):
         self.drag = {"c": c, "mode": mode, "edges": edges,
                      "sx": ev.root_x, "sy": ev.root_y,
-                     "geom": (c.x, c.y, c.w, c.h)}
+                     "geom": (c.x, c.y, c.w, c.h), "start_geom": (c.x, c.y, c.w, c.h)}
         if mode == "move":
             cursor = self.cursors["move"]
         else:
@@ -1160,9 +1171,10 @@ class WM:
             c = self.drag["c"]
             mode = self.drag["mode"]
             zone = self.preview_zone
+            start = self.drag.get("start_geom", self.drag["geom"])
             self.end_drag()
             if mode == "move" and zone and not c.maximised and not c.snapped:
-                back = (c.x, max(c.y, self.workarea[1] + 30), c.w, c.h)
+                back = self.on_screen(start)
                 self.snap(c, zone)
                 c.restore = back
             return

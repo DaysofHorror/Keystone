@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Keystone Store
+GenericName=App Store
+Comment=Thousands of free apps, one click to install
+Exec=keystone-store
+Icon=keystone-store
+Terminal=false
+Categories=System;PackageManager;
+Keywords=store;apps;install;software;flathub;flatpak;download;
+StartupWMClass=keystone-store
