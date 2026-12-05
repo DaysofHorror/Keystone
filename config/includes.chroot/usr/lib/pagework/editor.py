@@ -281,12 +281,22 @@ class Editor(Gtk.TextView):
         self.numbers = number
 
     def font_at(self, it):
-        attrs = self.get_default_attributes()
-        it.get_attributes(attrs)
-        fd = attrs.font.copy() if attrs.font is not None else \
-            Pango.FontDescription.from_string(f"{DEFAULT_FONT} {DEFAULT_SIZE}")
-        fd.set_weight(Pango.Weight.NORMAL)
-        fd.set_style(Pango.Style.NORMAL)
+        """The (plain) font at a position, for drawing bullets and numbers."""
+        family, size = DEFAULT_FONT, DEFAULT_SIZE
+        style = None
+        for t in it.get_tags():
+            n = t.get_property("name") or ""
+            if n.startswith("style:"):
+                style = STYLES.get(n[6:])
+            elif n.startswith("font:"):
+                family = n[5:]
+            elif n.startswith("size:"):
+                size = float(n[5:])
+        if style and not any((t.get_property("name") or "").startswith("size:")
+                             for t in it.get_tags()):
+            size = style.get("size", size)
+        fd = Pango.FontDescription.from_string(family)
+        fd.set_size(int(size * self.zoom * Pango.SCALE))
         return fd
 
     # ------------------------------------------------------------ formatting

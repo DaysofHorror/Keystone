@@ -537,7 +537,7 @@ class Window(Gtk.ApplicationWindow):
         return gview
 
     def set_spelling(self, on):
-        if self.spell is not None and not self.syncing:
+        if getattr(self, "spell", None) is not None and not self.syncing:
             self.spell.set_inline_spell_checking(on)
 
     # ============================================================== commands
