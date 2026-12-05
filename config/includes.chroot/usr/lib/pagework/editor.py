@@ -221,7 +221,8 @@ class Editor(Gtk.TextView):
         # how tall the text is, in pages
         end = self.buf.get_end_iter()
         ly, lh = self.get_line_yrange(end)
-        text_bottom = ly + lh
+        tm = self.get_top_margin()
+        text_bottom = ly + lh + tm   # line positions here don't include the top margin
         content_h = ph - t - b
         first_top = GAP + t
         pages = max(1, int((text_bottom - first_top + content_h - 1) // content_h)) \
@@ -252,7 +253,7 @@ class Editor(Gtk.TextView):
             cr.move_to(px + pw + 8, y + 4)
             cr.show_text(f"Page {n + 1}")
         # list bullets and numbers
-        self.draw_markers(cr, off, y1, y2)
+        self.draw_markers(cr, off - tm, y1, y2)
 
     def draw_markers(self, cr, off, y1, y2):
         from gi.repository import PangoCairo

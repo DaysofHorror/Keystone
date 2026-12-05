@@ -739,6 +739,7 @@ class Window(Gtk.ApplicationWindow):
         pages = getattr(ed, "page_count", 1)
         it = ed.buf.get_iter_at_mark(ed.buf.get_insert())
         y, _h = ed.get_line_yrange(it)
+        y += ed.get_top_margin()
         from editor import GAP, PX_PER_MM
         t, r, b, l = ed.margins_px()
         _pw, ph = ed.page_px()
