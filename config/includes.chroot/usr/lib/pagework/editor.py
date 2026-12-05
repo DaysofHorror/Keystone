@@ -206,9 +206,9 @@ class Editor(Gtk.TextView):
     def do_draw_layer(self, layer, cr):
         if layer != Gtk.TextViewLayer.BELOW_TEXT:
             return
-        # GTK's origin here is the text start (inside the margins); move it to the
-        # buffer's top-left so everything below is in buffer coordinates
-        cr.translate(-self.get_left_margin(), -self.get_top_margin())
+        # GTK starts y at the top margin here; move it so everything below is in
+        # buffer coordinates
+        cr.translate(0, -self.get_top_margin())
         x1, y1, x2, y2 = cr.clip_extents()
         off = 0
         pw, ph = self.page_px()
