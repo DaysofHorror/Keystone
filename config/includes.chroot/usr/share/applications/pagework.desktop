@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Pagework
+GenericName=Word Processor
+Comment=Write letters, stories and reports; opens and saves Word files
+Exec=pagework %F
+Icon=pagework
+Terminal=false
+Categories=Office;WordProcessor;
+Keywords=word;document;docx;writer;letter;text;
+MimeType=application/vnd.openxmlformats-officedocument.wordprocessingml.document;text/plain;
+StartupWMClass=pagework

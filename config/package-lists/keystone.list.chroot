@@ -111,3 +111,9 @@ flatpak
 xdg-desktop-portal
 xdg-desktop-portal-gtk
 desktop-file-utils
+python3-docx
+gir1.2-gspell-1
+hunspell-en-gb
+fonts-crosextra-carlito
+fonts-crosextra-caladea
+fonts-liberation2
