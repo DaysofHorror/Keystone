@@ -163,7 +163,12 @@ def setup_stillwater():
     script = "/usr/lib/stillwater/linux/setup.sh"
     if os.path.exists(script):
         say("Setting up Stillwater...")
-        run(["sh", script, "/usr/lib/stillwater"], {})
+        if not shutil.which("npm"):
+            run(["apt-get", "install", "-y", "nodejs", "npm"], {"DEBIAN_FRONTEND": "noninteractive"})
+        for attempt in (1, 2):   # a dropped download is the usual problem; try twice
+            if run(["sh", script, "/usr/lib/stillwater"], {}) == 0:
+                break
+            say("Stillwater's download didn't finish - trying once more...")
 
 
 def refresh_caches():

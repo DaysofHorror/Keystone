@@ -5,7 +5,9 @@ A small reparenting X11 window manager written from scratch with python-xlib.
 
   * Title bars with minimise / maximise / close
   * Drag title to move, drag edges to resize, double-click title to maximise
-  * Drag a window to the top of the screen to maximise it
+  * Drag a window to the top of the screen to maximise it, to the left or right
+    edge to fill half the screen, or into a corner for a quarter (snapping)
+  * Super+Left / Super+Right snap the window you're using to half the screen
   * Alt + left-drag moves, Alt + right-drag resizes
   * Click to focus, Alt+Tab switching, Alt+F4 close
   * Super opens the launcher, Ctrl+Alt+T opens the terminal
@@ -75,6 +77,7 @@ class Client:
         self.fullscreen = False
         self.minimised = False
         self.restore = None
+        self.snapped = None   # "left", "right", "tl", "tr", "bl", "br" or None
         self.min_w, self.min_h = MIN_W, MIN_H
         self.protocols = []
         self.accepts_input = True
@@ -99,6 +102,8 @@ class WM:
         self.history = []       # focus order, most recent first
         self.active = None
         self.drag = None
+        self.preview = None
+        self.preview_zone = None
         self.pressed_button = None
         self.last_click = (None, 0.0)
         self.cycling = None
@@ -220,7 +225,7 @@ class WM:
         def kc(name):
             return self.d.keysym_to_keycode(XK.string_to_keysym(name))
         self.kc = {n: kc(n) for n in
-                   ("F4", "Tab", "t", "Super_L", "Super_R", "Up", "Down",
+                   ("F4", "Tab", "t", "Super_L", "Super_R", "Up", "Down", "Left", "Right",
                     "d", "e", "l", "r", "Alt_L", "Alt_R", "Escape",
                     "XF86AudioRaiseVolume", "XF86AudioLowerVolume", "XF86AudioMute",
                     "XF86AudioMicMute", "XF86MonBrightnessUp", "XF86MonBrightnessDown")}
@@ -231,6 +236,8 @@ class WM:
             (C | M1, self.kc["t"]): lambda: spawn(TERMINAL),
             (M4, self.kc["Up"]): self.toggle_max_active,
             (M4, self.kc["Down"]): self.minimise_active,
+            (M4, self.kc["Left"]): lambda: self.snap_active("left"),
+            (M4, self.kc["Right"]): lambda: self.snap_active("right"),
             (M4, self.kc["d"]): self.show_desktop,
             (M4, self.kc["e"]): lambda: spawn(FILES),
             (M4, self.kc["l"]): lambda: spawn(["keystone-lock"]),
@@ -358,6 +365,104 @@ class WM:
                 self.move_resize(c, 0, 0, sw, sh)
             elif c.maximised:
                 self.move_resize(c, *self.workarea)
+            elif c.snapped:
+                self.move_resize(c, *self.snap_rect(c.snapped))
+
+    # ------------------------------------------------------------- snapping
+    def snap_rect(self, zone):
+        x, y, w, h = self.workarea
+        hw, hh = w // 2, h // 2
+        return {"left": (x, y, hw, h), "right": (x + hw, y, w - hw, h),
+                "tl": (x, y, hw, hh), "tr": (x + hw, y, w - hw, hh),
+                "bl": (x, y + hh, hw, h - hh), "br": (x + hw, y + hh, w - hw, h - hh),
+                "max": (x, y, w, h)}[zone]
+
+    def snap(self, c, zone):
+        if c.fullscreen:
+            return
+        if zone == "max":
+            if c.snapped:
+                c.snapped = None
+            if not c.maximised:
+                self.toggle_max(c)
+            return
+        if not c.snapped and not c.maximised:
+            c.restore = (c.x, c.y, c.w, c.h)
+        c.maximised = False
+        c.snapped = zone
+        self.move_resize(c, *self.snap_rect(zone))
+        self.set_net_state(c)
+
+    def unsnap(self, c):
+        c.snapped = None
+        if c.restore:
+            self.move_resize(c, *c.restore)
+        self.set_net_state(c)
+
+    def snap_active(self, side):
+        c = self.active
+        if not c or c.fullscreen:
+            return
+        if c.snapped == side:
+            self.unsnap(c)
+        elif c.snapped and c.snapped != side and c.snapped in ("left", "right"):
+            self.unsnap(c)   # Super+Left on a right-snapped window: back to normal
+        else:
+            if c.maximised:
+                c.maximised = False
+            self.snap(c, side)
+
+    def snap_zone(self, px, py):
+        sw, sh = self.screen_size()
+        wx, wy, ww, wh = self.workarea
+        corner = 60
+        if px <= wx + 2:
+            if py <= wy + corner:
+                return "tl"
+            if py >= wy + wh - corner:
+                return "bl"
+            return "left"
+        if px >= wx + ww - 3:
+            if py <= wy + corner:
+                return "tr"
+            if py >= wy + wh - corner:
+                return "br"
+            return "right"
+        if py <= 1:
+            return "max"
+        return None
+
+    def show_snap_preview(self, zone, c):
+        if zone is None:
+            if self.preview is not None and self.preview_zone is not None:
+                self.preview.unmap()
+                self.preview_zone = None
+            return
+        if zone == self.preview_zone:
+            return
+        x, y, w, h = self.snap_rect(zone)
+        pad = 6
+        try:
+            if self.preview is None:
+                cmap = self.screen.default_colormap
+                pixel = cmap.alloc_color(0xF2 * 257, 0xA5 * 257, 0x41 * 257).pixel
+                self.preview = self.root.create_window(
+                    x + pad, y + pad, max(w - 2 * pad, 1), max(h - 2 * pad, 1), 0,
+                    self.screen.root_depth, X.InputOutput, X.CopyFromParent,
+                    background_pixel=pixel, override_redirect=True)
+                self.preview.change_property(self.d.intern_atom("_NET_WM_WINDOW_OPACITY"),
+                                             Xatom.CARDINAL, 32, [int(0.28 * 0xFFFFFFFF)])
+                self.preview.change_property(self.A["_NET_WM_WINDOW_TYPE"], Xatom.ATOM, 32,
+                                             [self.d.intern_atom("_NET_WM_WINDOW_TYPE_UTILITY")])
+            else:
+                self.preview.configure(x=x + pad, y=y + pad, width=max(w - 2 * pad, 1),
+                                       height=max(h - 2 * pad, 1))
+            self.preview.map()
+            self.preview.configure(stack_mode=X.Above)
+            c.frame.configure(stack_mode=X.Above)
+            self.preview_zone = zone
+        except error.XError:
+            self.preview_zone = None
 
     # ------------------------------------------------------------- managing
     def manage(self, win, already_mapped=False):
@@ -691,7 +796,9 @@ class WM:
             if c.restore:
                 self.move_resize(c, *c.restore)
         else:
-            c.restore = (c.x, c.y, c.w, c.h)
+            if not c.snapped:
+                c.restore = (c.x, c.y, c.w, c.h)
+            c.snapped = None
             c.maximised = True
             self.move_resize(c, *self.workarea)
         self.set_net_state(c)
@@ -783,6 +890,8 @@ class WM:
 
     def end_drag(self):
         self.d.ungrab_pointer(X.CurrentTime)
+        if self.drag:
+            self.show_snap_preview(None, self.drag["c"])
         self.drag = None
 
     def on_motion(self, ev):
@@ -803,8 +912,19 @@ class WM:
                 dr["geom"] = (nx, y, rw, rh)
                 dr["sx"], dr["sy"] = ev.root_x, ev.root_y
                 return
-            if not c.maximised:
+            if c.snapped and (abs(dx) > 8 or abs(dy) > 8):
+                # pull a snapped window away: back to its old size under the pointer
+                c.snapped = None
+                rw, rh = (c.restore[2], c.restore[3]) if c.restore else (w, h)
+                nx = ev.root_x - rw // 2
+                self.move_resize(c, nx, y, rw, rh)
+                self.set_net_state(c)
+                dr["geom"] = (nx, y, rw, rh)
+                dr["sx"], dr["sy"] = ev.root_x, ev.root_y
+                return
+            if not c.maximised and not c.snapped:
                 self.move(c, x + dx, y + dy)
+                self.show_snap_preview(self.snap_zone(ev.root_x, ev.root_y), c)
         else:
             e = dr["edges"]
             nx, ny, nw, nh = x, y, w, h
@@ -823,6 +943,7 @@ class WM:
                 nw = minw
             nh = max(nh, minh)
             c.maximised = False
+            c.snapped = None
             self.move_resize(c, nx, ny, nw, nh)
 
     # -------------------------------------------------------------- events
@@ -1038,11 +1159,11 @@ class WM:
         if self.drag:
             c = self.drag["c"]
             mode = self.drag["mode"]
+            zone = self.preview_zone
             self.end_drag()
-            if mode == "move" and ev.root_y <= 1 and not c.maximised:
-                # dropped on the top edge: maximise
+            if mode == "move" and zone and not c.maximised and not c.snapped:
                 back = (c.x, max(c.y, self.workarea[1] + 30), c.w, c.h)
-                self.toggle_max(c)
+                self.snap(c, zone)
                 c.restore = back
             return
         if self.pressed_button:

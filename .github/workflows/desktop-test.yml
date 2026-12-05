@@ -1,0 +1,36 @@
+name: Test desktop
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [desktop-test]
+
+permissions:
+  contents: write
+
+jobs:
+  desktop:
+    runs-on: ubuntu-latest
+    container: debian:trixie
+    steps:
+      - name: Install
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates python3 python3-gi \
+            python3-gi-cairo gir1.2-gtk-3.0 python3-xlib flatpak xvfb xdotool x11-utils \
+            x11-xserver-utils ffmpeg fonts-inter fonts-dejavu-core papirus-icon-theme \
+            adwaita-icon-theme librsvg2-common dbus dbus-x11 desktop-file-utils libnotify-bin
+      - uses: actions/checkout@v4
+      - name: Snapping and Store
+        timeout-minutes: 20
+        run: dbus-run-session -- sh tests/desktop_test.sh desktop
+      - name: Publish results to the desktop-shots branch
+        if: always()
+        run: |
+          cd desktop
+          git init -q -b desktop-shots
+          git config user.name "keystone-bot"
+          git config user.email "bot@localhost"
+          git add -A
+          git commit -q -m "Desktop test for ${GITHUB_SHA}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" desktop-shots

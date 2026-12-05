@@ -1,0 +1,652 @@
+#!/usr/bin/env python3
+"""Keystone Store - thousands of free apps from Flathub, one click to install.
+
+  keystone-store              open the Store
+  keystone-store --app ID     open straight to an app
+"""
+import os
+import re
+import subprocess
+import sys
+import threading
+import urllib.request
+
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkPixbuf", "2.0")
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango  # noqa: E402
+
+sys.path.insert(0, "/usr/lib/keystone")
+import store_catalog as cat  # noqa: E402
+
+CSS = b"""
+window.store { background-color: #12141b; }
+.store label { color: #e8e6e3; font-family: Inter, DejaVu Sans; }
+.store .dim { color: #949aa6; }
+.store .small { font-size: 9pt; }
+.store .title { font-size: 20pt; font-weight: 800; }
+.store .hero-title { font-size: 24pt; font-weight: 800; }
+.store .h2 { font-size: 13pt; font-weight: 700; }
+.store .appname { font-weight: 700; font-size: 11pt; }
+.store .sidebar { background-color: #0e1016; border-right: 1px solid #222632; padding: 14px 10px; }
+.store .sidebar button { background-image: none; background-color: transparent; border: none;
+  box-shadow: none; border-radius: 9px; padding: 8px 12px; color: #c9ccd4; }
+.store .sidebar button:hover { background-color: #1c2029; }
+.store .sidebar button.on { background-color: rgba(242,165,65,0.18); }
+.store .sidebar button.on label { color: #ffffff; font-weight: 700; }
+.store .brand { font-size: 15pt; font-weight: 800; padding: 4px 8px 14px 8px; }
+.store .brand-accent { color: #f2a541; }
+.store .card { background-color: #1a1d26; border: 1px solid #262a36; border-radius: 14px;
+  padding: 14px; }
+.store .card:hover { background-color: #1f2330; border-color: #343a4a; }
+.store .hero { background-image: linear-gradient(120deg, #2b2116, #1a1d26 60%, #16202c);
+  border: 1px solid #3a2f22; border-radius: 18px; padding: 26px; }
+.store button { background-image: none; background-color: #252a36; border: 1px solid #303646;
+  box-shadow: none; color: #e8e6e3; border-radius: 9px; padding: 6px 14px; text-shadow: none;
+  -gtk-icon-shadow: none; }
+.store button:hover { background-color: #2d3342; }
+.store button.install { background-color: #f2a541; border-color: #f2a541; }
+.store button.install label { color: #1a1205; font-weight: 700; }
+.store button.install:hover { background-color: #f6b55e; }
+.store button.danger label { color: #ff8a80; }
+.store button.flat-link { background: none; border: none; padding: 2px 4px; }
+.store entry { background-color: #0f1117; color: #ececec; border: 1px solid #2a2f3c;
+  border-radius: 10px; padding: 6px 10px; box-shadow: none; caret-color: #f2a541; }
+.store entry:focus { border-color: #f2a541; }
+.store progressbar trough { background-color: #262a36; border: none; min-height: 6px;
+  border-radius: 3px; }
+.store progressbar progress { background-color: #f2a541; border: none; min-height: 6px;
+  border-radius: 3px; }
+.store .badge { background-color: rgba(87,171,90,0.18); color: #8fd694; border-radius: 6px;
+  padding: 1px 7px; font-size: 8pt; font-weight: 700; }
+.store .shot { border-radius: 10px; }
+.store scrolledwindow, .store viewport { background-color: transparent; }
+"""
+
+SIDEBAR = [("discover", "Discover", "starred-symbolic")] + \
+    [(k, label, icon) for k, label, icon, _c in cat.CATEGORIES] + \
+    [("installed", "Installed", "emblem-ok-symbolic"),
+     ("updates", "Updates", "software-update-available-symbolic")]
+
+
+def in_thread(work, done):
+    def runner():
+        try:
+            res = work()
+            err = None
+        except Exception as e:  # noqa: BLE001
+            res, err = None, e
+        GLib.idle_add(lambda: (done(res, err), False)[1])
+    threading.Thread(target=runner, daemon=True).start()
+
+
+def label(text="", cls=None, wrap=False, xalign=0, lines=0):
+    lb = Gtk.Label(label=text, xalign=xalign)
+    if wrap:
+        lb.set_line_wrap(True)
+        lb.set_line_wrap_mode(Pango.WrapMode.WORD_CHAR)
+    if lines:
+        lb.set_lines(lines)
+        lb.set_ellipsize(Pango.EllipsizeMode.END)
+    for c in (cls or "").split():
+        lb.get_style_context().add_class(c)
+    return lb
+
+
+def app_icon(app, size):
+    p = cat.icon_path(app.get("icon")) if app else None
+    if p:
+        try:
+            pb = GdkPixbuf.Pixbuf.new_from_file_at_scale(p, size, size, True)
+            return Gtk.Image.new_from_pixbuf(pb)
+        except GLib.Error:
+            pass
+    img = Gtk.Image.new_from_icon_name("application-x-executable", Gtk.IconSize.DIALOG)
+    img.set_pixel_size(size)
+    return img
+
+
+class Store(Gtk.ApplicationWindow):
+    def __init__(self, application, start_app=None):
+        super().__init__(application=application, title="Keystone Store")
+        self.get_style_context().add_class("store")
+        self.set_default_size(1180, 760)
+        self.set_icon_name("keystone-store")
+        self.apps = {}
+        self.inst = {}
+        self.upd = []
+        self.busy = {}          # app id -> action running
+        self.page = None
+        self.history = []
+        self.start_app = start_app
+
+        root = Gtk.Box()
+        self.add(root)
+        side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        side.get_style_context().add_class("sidebar")
+        side.set_size_request(210, -1)
+        brand = Gtk.Label(xalign=0)
+        brand.set_markup("Keystone <span foreground='#f2a541'>Store</span>")
+        brand.get_style_context().add_class("brand")
+        side.pack_start(brand, False, False, 0)
+        self.side_buttons = {}
+        for key, text, icon in SIDEBAR:
+            if key == "installed":
+                side.pack_start(Gtk.Separator(), False, False, 8)
+            b = Gtk.Button()
+            row = Gtk.Box(spacing=10)
+            row.pack_start(Gtk.Image.new_from_icon_name(icon, Gtk.IconSize.MENU), False, False, 0)
+            lb = Gtk.Label(label=text, xalign=0)
+            row.pack_start(lb, True, True, 0)
+            b.add(row)
+            b.lb = lb
+            b.connect("clicked", lambda _b, k=key: self.show(k))
+            self.side_buttons[key] = b
+            side.pack_start(b, False, False, 0)
+        root.pack_start(side, False, False, 0)
+
+        main = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        top = Gtk.Box(spacing=10)
+        for s in ("top", "start", "end"):
+            getattr(top, f"set_margin_{s}")(18)
+        top.set_margin_bottom(8)
+        self.back_btn = Gtk.Button()
+        self.back_btn.add(Gtk.Image.new_from_icon_name("go-previous-symbolic", Gtk.IconSize.BUTTON))
+        self.back_btn.set_tooltip_text("Back")
+        self.back_btn.connect("clicked", lambda *_: self.go_back())
+        self.back_btn.set_no_show_all(True)
+        top.pack_start(self.back_btn, False, False, 0)
+        self.search = Gtk.SearchEntry()
+        self.search.set_placeholder_text("Search thousands of free apps…")
+        self.search.set_hexpand(True)
+        self.search.connect("search-changed", self.on_search)
+        top.pack_start(self.search, True, True, 0)
+        main.pack_start(top, False, False, 0)
+
+        self.scroller = Gtk.ScrolledWindow()
+        self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16)
+        for s in ("start", "end", "bottom"):
+            getattr(self.content, f"set_margin_{s}")(24)
+        self.content.set_margin_top(6)
+        self.scroller.add(self.content)
+        main.pack_start(self.scroller, True, True, 0)
+
+        self.status = label("", "dim small")
+        self.status.set_margin_start(24)
+        self.status.set_margin_bottom(8)
+        main.pack_start(self.status, False, False, 0)
+        root.pack_start(main, True, True, 0)
+
+        self.loading("Getting the app list from Flathub…",
+                     "The first time takes a minute or two.")
+        in_thread(self.prepare, self.prepared)
+
+    # ------------------------------------------------------------- loading
+    def prepare(self):
+        if not cat.have_flatpak():
+            return "Flatpak isn't installed. Run Settings › Updates, then try again."
+        ok, err = cat.ensure_flathub()
+        if not ok:
+            return ("Couldn't reach Flathub. Check you're online, then reopen the Store."
+                    + (f"\n\n{err[:300]}" if err else ""))
+        apps = cat.load_catalog()
+        if not apps:
+            return "Flathub's app list is empty - try again in a moment."
+        self.apps = apps
+        self.inst = cat.installed()
+        return None
+
+    def prepared(self, problem, err):
+        if err is not None:
+            problem = f"Something went wrong loading the Store:\n{err}"
+        if problem:
+            self.clear()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_valign(Gtk.Align.CENTER)
+            box.set_vexpand(True)
+            img = Gtk.Image.new_from_icon_name("network-offline-symbolic", Gtk.IconSize.DIALOG)
+            img.set_pixel_size(64)
+            box.pack_start(img, False, False, 0)
+            box.pack_start(label(problem, "h2", wrap=True, xalign=0.5), False, False, 0)
+            retry = Gtk.Button(label="Try again")
+            retry.set_halign(Gtk.Align.CENTER)
+            retry.connect("clicked", lambda *_: (self.loading("Trying again…"),
+                                                 in_thread(self.prepare, self.prepared)))
+            box.pack_start(retry, False, False, 0)
+            self.content.pack_start(box, True, True, 0)
+            self.content.show_all()
+            return
+        self.status.set_text(f"{len(self.apps):,} apps from Flathub")
+        if self.start_app and self.start_app in self.apps:
+            self.show("discover", remember=False)
+            self.show_app(self.start_app)
+        else:
+            self.show("discover", remember=False)
+        in_thread(cat.updates, self.got_updates)
+        # quietly refresh Flathub's list in the background for next time
+        threading.Thread(target=cat.refresh_appstream, daemon=True).start()
+
+    def got_updates(self, ids, err):
+        self.upd = ids or []
+        b = self.side_buttons["updates"]
+        b.lb.set_text(f"Updates  ({len(self.upd)})" if self.upd else "Updates")
+        if self.page == "updates":
+            self.show("updates", remember=False)
+
+    def loading(self, text, sub=""):
+        self.clear()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_valign(Gtk.Align.CENTER)
+        box.set_vexpand(True)
+        sp = Gtk.Spinner()
+        sp.set_size_request(40, 40)
+        sp.start()
+        box.pack_start(sp, False, False, 0)
+        box.pack_start(label(text, "h2", xalign=0.5), False, False, 0)
+        if sub:
+            box.pack_start(label(sub, "dim", xalign=0.5), False, False, 0)
+        self.content.pack_start(box, True, True, 0)
+        self.content.show_all()
+
+    def clear(self):
+        for c in self.content.get_children():
+            self.content.remove(c)
+        adj = self.scroller.get_vadjustment()
+        adj.set_value(0)
+
+    # ------------------------------------------------------------ navigation
+    def show(self, key, remember=True):
+        if not self.apps:
+            return
+        if remember and self.page and self.page != key:
+            self.history.append(self.page)
+        self.page = key
+        for k, b in self.side_buttons.items():
+            ctx = b.get_style_context()
+            (ctx.add_class if k == key else ctx.remove_class)("on")
+        self.back_btn.set_visible(bool(self.history) and key.startswith("app:"))
+        self.clear()
+        if key == "discover":
+            self.page_discover()
+        elif key == "installed":
+            self.page_installed()
+        elif key == "updates":
+            self.page_updates()
+        elif key.startswith("search:"):
+            self.page_search(key[7:])
+        elif key.startswith("app:"):
+            self.page_app(key[4:])
+        else:
+            for k, text, _icon, cats in cat.CATEGORIES:
+                if k == key:
+                    self.page_list(text, cat.in_category(self.apps, cats)[:240])
+        self.content.show_all()
+
+    def go_back(self):
+        if self.history:
+            self.show(self.history.pop(), remember=False)
+
+    def show_app(self, app_id):
+        self.show("app:" + app_id)
+
+    def on_search(self, entry):
+        q = entry.get_text().strip()
+        if q:
+            self.show("search:" + q, remember=not (self.page or "").startswith("search:"))
+        elif (self.page or "").startswith("search:"):
+            self.show("discover", remember=False)
+
+    # ----------------------------------------------------------------- pages
+    def page_discover(self):
+        hero = Gtk.Box(spacing=20)
+        hero.get_style_context().add_class("hero")
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        text.pack_start(label("Free apps for Keystone", "hero-title"), False, False, 0)
+        text.pack_start(label("Photo and video editors, games, music, office tools and more - "
+                              "all free, all from Flathub. Click Install and they appear in "
+                              "your launcher.", "dim", wrap=True), False, False, 0)
+        hero.pack_start(text, True, True, 0)
+        self.content.pack_start(hero, False, False, 0)
+        self.section("Keystone picks", cat.picks(self.apps))
+        for key, text, _icon, cats in cat.CATEGORIES[:3]:
+            items = [a for a in cat.in_category(self.apps, cats) if a.get("verified")][:6]
+            if items:
+                self.section(text, items, more=key)
+
+    def page_list(self, title, apps):
+        self.content.pack_start(label(title, "title"), False, False, 0)
+        if not apps:
+            self.content.pack_start(label("Nothing here yet.", "dim"), False, False, 0)
+            return
+        self.grid(apps)
+
+    def page_search(self, q):
+        res = cat.search(self.apps, q)
+        self.content.pack_start(label(f"Results for “{q}”", "title"), False, False, 0)
+        if not res:
+            self.content.pack_start(label("No apps found. Try a different word, like “photo” "
+                                          "or “music”.", "dim"), False, False, 0)
+            return
+        self.grid(res)
+
+    def page_installed(self):
+        self.inst = cat.installed()
+        self.content.pack_start(label("Installed", "title"), False, False, 0)
+        rows = [self.apps.get(i) or {"id": i, "name": i, "summary": "", "icon": None}
+                for i in sorted(self.inst)]
+        if not rows:
+            self.content.pack_start(label("Apps you install from the Store appear here.",
+                                          "dim"), False, False, 0)
+            return
+        self.grid(rows)
+
+    def page_updates(self):
+        self.content.pack_start(label("Updates", "title"), False, False, 0)
+        if not self.upd:
+            self.content.pack_start(label("All your Store apps are up to date.", "dim"),
+                                    False, False, 0)
+            return
+        btn = Gtk.Button(label=f"Update all ({len(self.upd)})")
+        btn.get_style_context().add_class("install")
+        btn.set_halign(Gtk.Align.START)
+        btn.connect("clicked", lambda *_: self.run_action("update", None, btn))
+        self.content.pack_start(btn, False, False, 0)
+        self.grid([self.apps.get(i) or {"id": i, "name": i, "summary": "", "icon": None}
+                   for i in self.upd])
+
+    def section(self, title, apps, more=None):
+        if not apps:
+            return
+        head = Gtk.Box()
+        head.pack_start(label(title, "h2"), True, True, 0)
+        if more:
+            b = Gtk.Button(label="See all")
+            b.get_style_context().add_class("flat-link")
+            b.connect("clicked", lambda *_: self.show(more))
+            head.pack_end(b, False, False, 0)
+        self.content.pack_start(head, False, False, 0)
+        self.grid(apps)
+
+    def grid(self, apps):
+        flow = Gtk.FlowBox()
+        flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        flow.set_homogeneous(True)
+        flow.set_max_children_per_line(4)
+        flow.set_min_children_per_line(2)
+        flow.set_column_spacing(12)
+        flow.set_row_spacing(12)
+        for a in apps:
+            flow.add(self.app_card(a))
+        self.content.pack_start(flow, False, False, 0)
+
+    def app_card(self, a):
+        ev = Gtk.EventBox()
+        box = Gtk.Box(spacing=12)
+        box.get_style_context().add_class("card")
+        box.pack_start(app_icon(a, 56), False, False, 0)
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        text.pack_start(label(a["name"], "appname", lines=1), False, False, 0)
+        text.pack_start(label(a.get("summary", ""), "dim small", wrap=True, lines=2), False,
+                        False, 0)
+        state = "Installed" if a["id"] in self.inst else \
+            ("Installing…" if a["id"] in self.busy else "")
+        if state:
+            text.pack_start(label(state, "badge" if state == "Installed" else "dim small"),
+                            False, False, 0)
+        box.pack_start(text, True, True, 0)
+        box.set_size_request(240, 96)
+        ev.add(box)
+        ev.connect("button-release-event", lambda *_: self.show_app(a["id"]))
+        ev.connect("realize", lambda w: w.get_window().set_cursor(
+            Gdk.Cursor.new_from_name(w.get_display(), "pointer")))
+        return ev
+
+    def page_app(self, app_id):
+        a = self.apps.get(app_id) or {"id": app_id, "name": app_id, "summary": "",
+                                      "description": "", "icon": None, "screenshots": [],
+                                      "developer": "", "license": "", "homepage": "",
+                                      "categories": []}
+        head = Gtk.Box(spacing=20)
+        head.pack_start(app_icon(a, 112), False, False, 0)
+        info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        info.set_valign(Gtk.Align.CENTER)
+        info.pack_start(label(a["name"], "hero-title", wrap=True), False, False, 0)
+        if a.get("summary"):
+            info.pack_start(label(a["summary"], "dim", wrap=True), False, False, 0)
+        meta = []
+        if a.get("developer"):
+            meta.append(a["developer"])
+        if a.get("verified"):
+            meta.append("✓ verified")
+        if meta:
+            info.pack_start(label("  ·  ".join(meta), "dim small"), False, False, 0)
+        self.actions = Gtk.Box(spacing=8)
+        self.actions.set_margin_top(6)
+        info.pack_start(self.actions, False, False, 0)
+        self.progress = Gtk.ProgressBar()
+        self.progress.set_no_show_all(True)
+        self.progress.set_size_request(320, -1)
+        info.pack_start(self.progress, False, False, 0)
+        self.progress_text = label("", "dim small")
+        self.progress_text.set_no_show_all(True)
+        info.pack_start(self.progress_text, False, False, 0)
+        head.pack_start(info, True, True, 0)
+        self.content.pack_start(head, False, False, 0)
+        self.fill_actions(app_id)
+
+        if a.get("screenshots"):
+            shots = Gtk.Box(spacing=12)
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+            sc.set_min_content_height(300)
+            sc.add(shots)
+            self.content.pack_start(sc, False, False, 0)
+            for url in a["screenshots"][:4]:
+                holder = Gtk.Box()
+                holder.set_size_request(480, 290)
+                sp = Gtk.Spinner()
+                sp.start()
+                holder.pack_start(sp, True, True, 0)
+                shots.pack_start(holder, False, False, 0)
+                self.load_shot(url, holder)
+        if a.get("description"):
+            self.content.pack_start(label("About", "h2"), False, False, 0)
+            d = label(a["description"], wrap=True)
+            d.set_max_width_chars(110)
+            d.set_selectable(True)
+            self.content.pack_start(d, False, False, 0)
+        facts = []
+        if a.get("license"):
+            facts.append("Licence: " + a["license"])
+        facts.append("App ID: " + a["id"])
+        self.content.pack_start(label("   ·   ".join(facts), "dim small", wrap=True),
+                                False, False, 0)
+        if a.get("homepage"):
+            web = Gtk.LinkButton.new_with_label(a["homepage"], "Visit the website")
+            web.set_halign(Gtk.Align.START)
+            self.content.pack_start(web, False, False, 0)
+
+    def fill_actions(self, app_id):
+        for c in self.actions.get_children():
+            self.actions.remove(c)
+        if app_id in self.busy:
+            b = Gtk.Button(label="Working…")
+            b.set_sensitive(False)
+            self.actions.pack_start(b, False, False, 0)
+        elif app_id in self.inst:
+            op = Gtk.Button(label="Open")
+            op.get_style_context().add_class("install")
+            op.connect("clicked", lambda *_: self.launch(app_id))
+            self.actions.pack_start(op, False, False, 0)
+            if app_id in self.upd:
+                up = Gtk.Button(label="Update")
+                up.connect("clicked", lambda b: self.run_action("update", app_id, b))
+                self.actions.pack_start(up, False, False, 0)
+            if self.inst[app_id]["scope"] == "user":
+                rm = Gtk.Button(label="Remove")
+                rm.get_style_context().add_class("danger")
+                rm.connect("clicked", lambda b: self.confirm_remove(app_id, b))
+                self.actions.pack_start(rm, False, False, 0)
+        else:
+            ins = Gtk.Button(label="Install")
+            ins.get_style_context().add_class("install")
+            ins.connect("clicked", lambda b: self.run_action("install", app_id, b))
+            self.actions.pack_start(ins, False, False, 0)
+        self.actions.show_all()
+
+    def load_shot(self, url, holder):
+        path = cat.screenshot_cache(url)
+
+        def fetch():
+            if not os.path.exists(path):
+                req = urllib.request.Request(url, headers={"User-Agent": "KeystoneStore/1.0"})
+                with urllib.request.urlopen(req, timeout=20) as r, open(path + ".part", "wb") as f:
+                    f.write(r.read())
+                os.replace(path + ".part", path)
+            return GdkPixbuf.Pixbuf.new_from_file_at_scale(path, 480, 290, True)
+
+        def done(pb, err):
+            for c in holder.get_children():
+                holder.remove(c)
+            if pb is not None:
+                img = Gtk.Image.new_from_pixbuf(pb)
+                img.get_style_context().add_class("shot")
+                holder.pack_start(img, True, True, 0)
+            else:
+                holder.pack_start(label("Screenshot unavailable", "dim small", xalign=0.5),
+                                  True, True, 0)
+            holder.show_all()
+        in_thread(fetch, done)
+
+    # --------------------------------------------------------------- actions
+    def launch(self, app_id):
+        try:
+            subprocess.Popen(["flatpak", "run", app_id], start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+    def confirm_remove(self, app_id, btn):
+        name = (self.apps.get(app_id) or {}).get("name", app_id)
+        dlg = Gtk.MessageDialog(transient_for=self, modal=True,
+                                message_type=Gtk.MessageType.QUESTION,
+                                buttons=Gtk.ButtonsType.OK_CANCEL, text=f"Remove {name}?")
+        dlg.format_secondary_text("You can install it again any time.")
+        ok = dlg.run() == Gtk.ResponseType.OK
+        dlg.destroy()
+        if ok:
+            self.run_action("remove", app_id, btn)
+
+    def run_action(self, action, app_id, btn):
+        key = app_id or "*all*"
+        if key in self.busy:
+            return
+        self.busy[key] = action
+        btn.set_sensitive(False)
+        verb = {"install": "Installing", "remove": "Removing", "update": "Updating"}[action]
+        on_page = lambda: self.page == f"app:{app_id}"  # noqa: E731
+        if app_id and on_page():
+            self.fill_actions(app_id)
+            self.progress.show()
+            self.progress.set_fraction(0)
+            self.progress_text.show()
+            self.progress_text.set_text(f"{verb}… (the first app takes longer: it fetches "
+                                        "shared parts too)" if action == "install" else f"{verb}…")
+        self.status.set_text(f"{verb} {app_id or 'all apps'}…")
+        cmd = cat.action_command(action, app_id)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                bufsize=0)
+        tail = []
+
+        def reader():
+            buf = b""
+            while True:
+                chunk = proc.stdout.read(256)
+                if not chunk:
+                    break
+                buf += chunk
+                parts = re.split(rb"[\r\n]", buf)
+                buf = parts.pop()
+                for p in parts:
+                    line = p.decode("utf-8", "replace").strip()
+                    if line:
+                        tail.append(line)
+                        del tail[:-6]
+                        m = re.findall(r"(\d{1,3})%", line)
+                        if m:
+                            frac = min(100, int(m[-1])) / 100
+                            GLib.idle_add(self.set_progress, app_id, frac)
+            proc.wait()
+            GLib.idle_add(self.finished, action, app_id, proc.returncode, list(tail))
+        threading.Thread(target=reader, daemon=True).start()
+
+    def set_progress(self, app_id, frac):
+        if app_id and self.page == f"app:{app_id}":
+            self.progress.set_fraction(frac)
+        return False
+
+    def finished(self, action, app_id, rc, tail):
+        self.busy.pop(app_id or "*all*", None)
+        self.inst = cat.installed()
+        name = (self.apps.get(app_id) or {}).get("name", app_id) if app_id else "Your apps"
+        if rc == 0:
+            msg = {"install": f"{name} is installed - find it in your launcher.",
+                   "remove": f"{name} was removed.",
+                   "update": f"{name} {'is' if app_id else 'are'} up to date."}[action]
+            self.notify(msg)
+            if action == "update":
+                self.upd = [i for i in self.upd if app_id and i != app_id]
+                self.got_updates(self.upd, None)
+        else:
+            msg = f"Couldn't finish: {' '.join(tail[-2:])[:200]}"
+        self.status.set_text(msg)
+        if app_id and self.page == f"app:{app_id}":
+            self.progress.hide()
+            self.progress_text.set_text(msg)
+            self.fill_actions(app_id)
+        elif self.page in ("installed", "updates"):
+            self.show(self.page, remember=False)
+        subprocess.Popen(["update-desktop-database", "-q",
+                          os.path.expanduser("~/.local/share/flatpak/exports/share/applications")],
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return False
+
+    def notify(self, text):
+        try:
+            subprocess.Popen(["notify-send", "-i", "keystone-store", "Keystone Store", text],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            pass
+
+
+class App(Gtk.Application):
+    def __init__(self):
+        super().__init__(application_id="uk.bedroomcode.keystone.store",
+                         flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
+        self.win = None
+
+    def do_startup(self):
+        Gtk.Application.do_startup(self)
+        Gtk.Settings.get_default().set_property("gtk-application-prefer-dark-theme", True)
+        provider = Gtk.CssProvider()
+        provider.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), provider,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def do_command_line(self, cl):
+        args = cl.get_arguments()[1:]
+        start = args[args.index("--app") + 1] if "--app" in args and \
+            args.index("--app") + 1 < len(args) else None
+        if self.win is None:
+            self.win = Store(self, start)
+            self.win.show_all()
+        elif start:
+            self.win.show_app(start)
+        self.win.present()
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(App().run(sys.argv))

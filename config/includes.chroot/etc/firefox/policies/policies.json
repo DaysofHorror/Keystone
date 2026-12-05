@@ -1,0 +1,39 @@
+{
+  "policies": {
+    "FirefoxHome": {
+      "Search": true,
+      "TopSites": true,
+      "SponsoredTopSites": false,
+      "Highlights": false,
+      "Pocket": false,
+      "Stories": false,
+      "SponsoredPocket": false,
+      "SponsoredStories": false,
+      "Snippets": false,
+      "Locked": true
+    },
+    "DisablePocket": true,
+    "FirefoxSuggest": {
+      "WebSuggestions": false,
+      "SponsoredSuggestions": false,
+      "ImproveSuggest": false,
+      "Locked": true
+    },
+    "UserMessaging": {
+      "WhatsNew": false,
+      "ExtensionRecommendations": false,
+      "FeatureRecommendations": false,
+      "MoreFromMozilla": false,
+      "SkipOnboarding": true,
+      "Locked": true
+    },
+    "Preferences": {
+      "browser.newtabpage.activity-stream.feeds.section.topstories": { "Value": false, "Status": "locked" },
+      "browser.newtabpage.activity-stream.feeds.topsites": { "Value": true, "Status": "default" },
+      "browser.newtabpage.activity-stream.showSponsored": { "Value": false, "Status": "locked" },
+      "browser.newtabpage.activity-stream.showSponsoredTopSites": { "Value": false, "Status": "locked" },
+      "browser.newtabpage.activity-stream.feeds.trendingSearch": { "Value": false, "Status": "locked" },
+      "browser.newtabpage.activity-stream.system.showWeather": { "Value": false, "Status": "locked" }
+    }
+  }
+}
