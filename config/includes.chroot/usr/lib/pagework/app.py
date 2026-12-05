@@ -233,7 +233,9 @@ class Window(Gtk.ApplicationWindow):
         sc = Gtk.ScrolledWindow()
         sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
         sc.add(box)
-        sc.set_min_content_height(80)
+        sc.set_min_content_height(84)
+        sc.set_max_content_height(96)
+        sc.set_propagate_natural_height(True)
         return sc
 
     def home_tab(self):
@@ -364,14 +366,13 @@ class Window(Gtk.ApplicationWindow):
                                  "Insert today's date (short)",
                                  lambda: e().insert_text(
                                      f"{today.day}/{today.month}/{today.year % 100:02d}")))
-        flow = Gtk.FlowBox()
-        flow.set_max_children_per_line(12)
-        flow.set_selection_mode(Gtk.SelectionMode.NONE)
-        for sym in SYMBOLS:
+        grid = Gtk.Grid(row_spacing=1, column_spacing=1)
+        for i, sym in enumerate(SYMBOLS):
             b = Gtk.Button(label=sym)
+            b.set_tooltip_text(f"Insert {sym}")
             b.connect("clicked", lambda _b, s=sym: e().insert_text(s))
-            flow.add(b)
-        symbols = group("Symbols", flow)
+            grid.attach(b, i % 12, i // 12, 1, 1)
+        symbols = group("Symbols", grid)
         return self.tab_box(pics, pages, date, symbols)
 
     def layout_tab(self):
