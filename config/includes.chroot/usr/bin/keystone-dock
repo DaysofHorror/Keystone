@@ -7,6 +7,7 @@ switch to an app, click again to minimise it, middle-click for a new one.
 """
 import os
 import sys
+import time
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -189,6 +190,16 @@ class Dock(Gtk.Window):
         self.connect("size-allocate", lambda *_: GLib.idle_add(self.place))
         GLib.timeout_add(450, self.refresh)
 
+        # auto-hide: slide down out of sight, back up when the pointer reaches the bottom
+        self.autohide = bool(cfg.load().get("dock_autohide", True))
+        self.cfg_mtime = self.settings_mtime()
+        self.shown = 1.0          # 1 = fully up, 0 = fully hidden
+        self.target = 1.0
+        self.left_at = time.monotonic() + 2.5   # stay up briefly after login
+        self.anim = None
+        GLib.timeout_add(80, self.watch_pointer)
+        GLib.timeout_add(1000, self.watch_settings)
+
     def pinned_keys(self):
         keys = set()
         for item in self.pinned:
@@ -229,12 +240,85 @@ class Dock(Gtk.Window):
         g = monitor_geometry()
         w, h = self.get_size()
         x = g.x + (g.width - w) // 2
-        y = g.y + g.height - h - MARGIN
+        up = g.y + g.height - h - MARGIN
+        down = g.y + g.height + 2
+        y = round(down + (up - down) * self.ease(getattr(self, "shown", 1.0)))
         self.move(x, y)
+        self.rect = (x, up, w, h)
         win = self.get_window()
         if win is not None:
-            self.xs.set_strut(win.get_xid(), bottom=h + MARGIN, x0=x, x1=x + w - 1)
+            reserve = 0 if getattr(self, "autohide", False) else h + MARGIN
+            if reserve != getattr(self, "reserved", None):
+                self.reserved = reserve
+                self.xs.set_strut(win.get_xid(), bottom=reserve, x0=x, x1=x + w - 1)
         return False
+
+    @staticmethod
+    def ease(t):
+        return 1 - (1 - t) ** 3
+
+    # ------------------------------------------------------------ auto-hide
+    @staticmethod
+    def settings_mtime():
+        try:
+            return os.path.getmtime(cfg.PATH)
+        except (OSError, AttributeError):
+            return 0
+
+    def watch_settings(self):
+        m = self.settings_mtime()
+        if m != self.cfg_mtime:
+            self.cfg_mtime = m
+            self.autohide = bool(cfg.load().get("dock_autohide", True))
+            self.reserved = None
+            if not self.autohide:
+                self.slide(1.0)
+            self.place()
+        return True
+
+    def watch_pointer(self):
+        if not self.autohide:
+            return True
+        try:
+            seat = Gdk.Display.get_default().get_default_seat()
+            _s, px, py = seat.get_pointer().get_position()
+        except Exception:  # noqa: BLE001
+            return True
+        g = monitor_geometry()
+        x, up, w, h = getattr(self, "rect", (0, 0, 0, 0))
+        at_edge = py >= g.y + g.height - 3
+        over = self.target > 0.5 and x - 30 <= px <= x + w + 30 and py >= up - 30
+        now = time.monotonic()
+        if at_edge or over:
+            self.left_at = now + 0.7
+            if self.target < 1 and not (at_edge and self.xs.active_fullscreen()):
+                self.slide(1.0)
+                win = self.get_window()
+                if win is not None:
+                    win.raise_()
+        elif now >= self.left_at and self.target > 0:
+            self.slide(0.0)
+        return True
+
+    def slide(self, target):
+        self.target = target
+        if self.anim is None:
+            self.anim_from = (self.shown, time.monotonic())
+            self.anim = GLib.timeout_add(15, self.step)
+        else:
+            self.anim_from = (self.shown, time.monotonic())
+
+    def step(self):
+        start, t0 = self.anim_from
+        dur = 0.22 if self.target > start else 0.28
+        t = min(1.0, (time.monotonic() - t0) / dur)
+        self.shown = start + (self.target - start) * t
+        self.place()
+        if t >= 1.0:
+            self.shown = self.target
+            self.anim = None
+            return False
+        return True
 
     def refresh(self):
         try:

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Download Electron for Stillwater while the ISO is being built.
+set -e
+sh /usr/lib/stillwater/linux/setup.sh /usr/lib/stillwater
+rm -rf /root/.npm

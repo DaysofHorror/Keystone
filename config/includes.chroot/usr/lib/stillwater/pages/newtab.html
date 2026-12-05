@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>New tab</title>
+  <link rel="stylesheet" href="page.css">
+  <style>
+    body { display: flex; min-height: 100vh; }
+    .wrap { width: 100%; max-width: 860px; margin: auto; padding: 8vh 24px 60px; display: flex; flex-direction: column; align-items: center; }
+    .clock { font-size: clamp(64px, 11vw, 120px); font-weight: 200; letter-spacing: -.04em; line-height: 1; font-variant-numeric: tabular-nums; animation: rise .8s var(--ease); }
+    .greet { font-size: 20px; color: var(--tx2); margin: 10px 0 34px; animation: rise .8s .08s var(--ease) both; }
+    .greet b { font-weight: 600; background: var(--grad); -webkit-background-clip: text; color: transparent; }
+    form { width: 100%; max-width: 620px; position: relative; animation: rise .8s .16s var(--ease) both; }
+    form input { width: 100%; height: 56px; border-radius: 28px; padding: 0 24px 0 56px; font: inherit; font-size: 16px; color: var(--tx);
+      background: rgba(20, 18, 33, .7); border: 1px solid var(--line); outline: 0; backdrop-filter: blur(16px);
+      transition: border-color .25s, box-shadow .25s; }
+    form input:focus { border-color: color-mix(in srgb, var(--a1) 70%, transparent); box-shadow: 0 0 0 6px color-mix(in srgb, var(--a1) 16%, transparent), 0 20px 60px rgba(0,0,0,.35); }
+    form svg { position: absolute; left: 21px; top: 18px; width: 20px; height: 20px; color: var(--tx3); }
+    .tiles { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; width: 100%; max-width: 640px; margin: 34px 0 30px; animation: rise .8s .24s var(--ease) both; }
+    .tile { width: 112px; display: flex; flex-direction: column; align-items: center; gap: 9px; padding: 16px 8px 12px; border-radius: 16px; transition: background .2s, transform .25s var(--ease); }
+    .tile:hover { background: rgba(255,255,255,.06); transform: translateY(-3px); }
+    .tile .ic { width: 48px; height: 48px; border-radius: 14px; display: grid; place-items: center; background: rgba(255,255,255,.07); border: 1px solid var(--line); font-weight: 700; font-size: 18px; color: #fff; overflow: hidden; }
+    .tile .ic img { width: 26px; height: 26px; }
+    .tile span { font-size: 12px; color: var(--tx2); max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .row { display: grid; grid-template-columns: 1.3fr 1fr; gap: 14px; width: 100%; max-width: 640px; animation: rise .8s .32s var(--ease) both; }
+    .card { padding: 18px 20px; }
+    .card h4 { margin: 0 0 8px; font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--tx3); font-weight: 600; }
+    .calm-num { font-size: 15px; color: var(--tx2); }
+    .calm-num b { font-size: 26px; font-weight: 650; background: var(--grad); -webkit-background-clip: text; color: transparent; margin-right: 4px; }
+    .calm-line { display: flex; gap: 22px; }
+    .thought { font-size: 15px; line-height: 1.55; color: var(--tx); font-style: italic; min-height: 46px; }
+    .breathe-card { display: flex; align-items: center; gap: 16px; cursor: pointer; }
+    .orb { width: 54px; height: 54px; border-radius: 50%; background: var(--grad); flex: none; box-shadow: 0 0 30px color-mix(in srgb, var(--a1) 50%, transparent); transform: scale(.7); transition: transform 4s ease-in-out; }
+    .breathing .orb { animation: breathe 12s ease-in-out infinite; }
+    @keyframes breathe { 0%, 100% { transform: scale(.6); } 33% { transform: scale(1.05); } 50% { transform: scale(1.05); } }
+    .paused { margin-top: 14px; color: #fdba74; font-size: 13px; text-align: center; }
+    @media (max-width: 640px) { .row { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <div class="sky"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
+    <svg class="water" viewBox="0 0 1440 200" preserveAspectRatio="none"><path fill="none" stroke="white" stroke-opacity=".5" stroke-width="1.5" d="M0 120 C 240 90, 480 150, 720 120 S 1200 90, 1440 120"><animate attributeName="d" dur="14s" repeatCount="indefinite" values="M0 120 C 240 90, 480 150, 720 120 S 1200 90, 1440 120;M0 120 C 240 150, 480 90, 720 120 S 1200 150, 1440 120;M0 120 C 240 90, 480 150, 720 120 S 1200 90, 1440 120"/></path><path fill="none" stroke="white" stroke-opacity=".25" stroke-width="1" d="M0 160 C 300 140, 600 180, 900 160 S 1300 140, 1440 160"><animate attributeName="d" dur="18s" repeatCount="indefinite" values="M0 160 C 300 140, 600 180, 900 160 S 1300 140, 1440 160;M0 160 C 300 180, 600 140, 900 160 S 1300 180, 1440 160;M0 160 C 300 140, 600 180, 900 160 S 1300 140, 1440 160"/></path></svg>
+  </div>
+  <div class="grain"></div>
+
+  <div class="wrap">
+    <div class="clock" id="clock">--:--</div>
+    <div class="greet" id="greet">Hello</div>
+
+    <form id="search" autocomplete="off">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+      <input id="q" placeholder="Search the calm side of the web" autofocus>
+    </form>
+
+    <div class="tiles" id="tiles"></div>
+
+    <div class="row">
+      <div class="card">
+        <h4>Your calm this week</h4>
+        <div class="calm-line">
+          <div class="calm-num"><b id="wSites">0</b> news sites</div>
+          <div class="calm-num"><b id="wHead">0</b> headlines</div>
+        </div>
+        <div style="color:var(--tx3);font-size:12.5px;margin-top:6px" id="wSub">kept off your screen by Stillwater</div>
+      </div>
+      <div class="card breathe-card" id="breathe" title="Click to breathe">
+        <div class="orb"></div>
+        <div><h4 style="margin-bottom:4px">One minute</h4><div id="breatheText" style="color:var(--tx2);font-size:13.5px">Tap for a slow breath</div></div>
+      </div>
+    </div>
+    <div class="card" style="width:100%;max-width:640px;margin-top:14px;animation:rise .8s .4s var(--ease) both">
+      <h4>A good thought</h4>
+      <div class="thought" id="thought"></div>
+    </div>
+    <div class="paused" id="paused" hidden></div>
+    <section id="goodNews" class="goodnews"></section>
+  </div>
+  <script src="newtab.js"></script>
+</body>
+</html>

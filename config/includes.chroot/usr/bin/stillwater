@@ -1,0 +1,8 @@
+#!/bin/sh
+# Start Stillwater (Linux).
+D=/usr/lib/stillwater
+[ -x "$D/node_modules/electron/dist/electron" ] || {
+  notify-send -i stillwater "Stillwater isn't set up yet" "Run Settings > Updates, then try again." 2>/dev/null
+  exit 1
+}
+exec "$D/node_modules/electron/dist/electron" "$D" "$@"

@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Kept away</title>
+  <link rel="stylesheet" href="page.css">
+  <style>
+    body { display: grid; place-items: center; min-height: 100vh; }
+    .wrap { text-align: center; max-width: 520px; padding: 24px; animation: rise .9s var(--ease); }
+    .ring { width: 120px; height: 120px; margin: 0 auto 28px; position: relative; display: grid; place-items: center; }
+    .ring i { position: absolute; inset: 0; border-radius: 50%; border: 2px solid var(--a1); opacity: 0; animation: ripple 4.5s var(--ease) infinite; }
+    .ring i:nth-child(2) { animation-delay: 1.5s; }
+    .ring i:nth-child(3) { animation-delay: 3s; }
+    @keyframes ripple { 0% { transform: scale(.5); opacity: .7; } 100% { transform: scale(1.5); opacity: 0; } }
+    .ring span { width: 76px; height: 76px; border-radius: 50%; background: var(--grad); display: grid; place-items: center; box-shadow: 0 10px 40px color-mix(in srgb, var(--a1) 55%, transparent); }
+    .ring svg { width: 38px; height: 38px; color: #fff; }
+    h1 { font-size: 34px; font-weight: 300; letter-spacing: -.02em; margin: 0 0 10px; }
+    p { color: var(--tx2); margin: 0 0 6px; font-size: 15px; }
+    .site { display: inline-block; margin: 14px 0 28px; padding: 6px 12px; border-radius: 10px; background: rgba(255,255,255,.06); border: 1px solid var(--line); color: var(--tx3); font-size: 12.5px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .actions { display: flex; gap: 10px; justify-content: center; }
+    .foot { margin-top: 34px; font-size: 12px; color: var(--tx3); }
+  </style>
+</head>
+<body>
+  <div class="sky"><div class="blob b1"></div><div class="blob b2"></div></div>
+  <div class="grain"></div>
+  <div class="wrap">
+    <div class="ring"><i></i><i></i><i></i>
+      <span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8-7.5 9.5-4.3-1.5-7.5-4.9-7.5-9.5V6z"/><path d="M8.2 12.4c1.3-1 2.5-1 3.8 0s2.5 1 3.8 0"/></svg></span>
+    </div>
+    <h1>Kept off your shore</h1>
+    <p id="line">That’s a news site, so Stillwater quietly turned it away.</p>
+    <p>Nothing you need to know is behind it. Probably.</p>
+    <div class="site" id="site"></div>
+    <div class="actions">
+      <button class="btn primary" id="back">Take me back</button>
+      <a class="btn ghost" href="newtab.html">Somewhere calm</a>
+    </div>
+    <div class="foot">Change what’s blocked from the shield button in the toolbar.</div>
+  </div>
+  <script src="blocked.js"></script>
+</body>
+</html>

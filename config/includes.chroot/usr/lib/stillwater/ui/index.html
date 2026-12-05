@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; script-src 'self'">
+  <title>Stillwater</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <!-- Title bar + tabs -->
+    <header id="titlebar">
+      <div class="brand" title="Stillwater">
+        <svg viewBox="0 0 32 32" class="logo"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="var(--a1)"/><stop offset="1" stop-color="var(--a2)"/></linearGradient></defs>
+          <circle cx="16" cy="16" r="14" fill="url(#lg)"/>
+          <path d="M7 17c3-2.4 6-2.4 9 0s6 2.4 9 0" stroke="#fff" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+          <path d="M9.5 21.5c2.2-1.6 4.4-1.6 6.5 0s4.3 1.6 6.5 0" stroke="#fff" stroke-opacity=".6" stroke-width="1.8" fill="none" stroke-linecap="round"/>
+        </svg>
+      </div>
+      <div class="incog-badge" title="Incognito window — nothing is saved"><span data-icon="mask"></span>Incognito</div>
+      <div id="tabs" role="tablist"></div>
+      <button id="newTabBtn" class="icon-btn small" title="New tab (Ctrl+T)" data-icon="plus"></button>
+      <div class="drag-fill"></div>
+    </header>
+
+    <!-- Toolbar -->
+    <nav id="toolbar">
+      <button class="icon-btn" id="backBtn" title="Back (Alt+←)" data-icon="back"></button>
+      <button class="icon-btn" id="fwdBtn" title="Forward (Alt+→)" data-icon="forward"></button>
+      <button class="icon-btn" id="reloadBtn" title="Reload (Ctrl+R)" data-icon="reload"></button>
+      <button class="icon-btn" id="homeBtn" title="Home (Alt+Home)" data-icon="home"></button>
+
+      <div id="omnibox">
+        <button id="siteBadge" data-icon="search" title="Site information"></button>
+        <div id="siteInfo" hidden></div>
+        <input id="address" spellcheck="false" autocomplete="off" placeholder="Search calmly or type a web address">
+        <button class="icon-btn small" id="readerBtn" title="Reading mode (F9)" data-icon="book"></button>
+        <button class="icon-btn small" id="starBtn" title="Bookmark this page (Ctrl+D)" data-icon="star"></button>
+        <div id="suggest" hidden></div>
+      </div>
+
+      <div id="extBar" hidden></div>
+      <button class="icon-btn" id="extBtn" title="Extensions" data-icon="puzzle" hidden></button>
+      <button class="shield-btn" id="shieldBtn" title="News Shield (Ctrl+Shift+S)">
+        <span class="shield-ico" data-icon="shield"></span>
+        <span id="shieldCount">0</span>
+      </button>
+      <button class="icon-btn" id="dlBtn" title="Downloads (Ctrl+J)" data-icon="download"><i class="dl-dot" hidden></i></button>
+      <button class="icon-btn" id="paletteBtn" title="Command palette (Ctrl+K)" data-icon="command"></button>
+      <button class="icon-btn" id="menuBtn" title="Menu" data-icon="menu"></button>
+    </nav>
+
+    <div id="bookmarksBar"></div>
+
+    <div id="findbar" hidden>
+      <span data-icon="search"></span>
+      <input id="findInput" placeholder="Find in page" spellcheck="false">
+      <span id="findCount">0/0</span>
+      <button class="icon-btn small" id="findPrev" data-icon="up" title="Previous (Shift+Enter)"></button>
+      <button class="icon-btn small" id="findNext" data-icon="down" title="Next (Enter)"></button>
+      <button class="icon-btn small" id="findClose" data-icon="x" title="Close (Esc)"></button>
+    </div>
+
+    <div id="body">
+      <main id="views">
+        <div id="progress"></div>
+      </main>
+
+      <!-- Side panel -->
+      <aside id="panel" aria-hidden="true">
+        <div class="panel-tabs">
+          <button data-panel="shield" class="active"><span data-icon="shield"></span>Shield</button>
+          <button data-panel="downloads"><span data-icon="download"></span>Downloads</button>
+          <button data-panel="bookmarks"><span data-icon="star"></span>Bookmarks</button>
+          <button data-panel="settings"><span data-icon="gear"></span>Settings</button>
+          <button class="icon-btn small panel-close" id="panelClose" data-icon="x" title="Close"></button>
+        </div>
+
+        <!-- SHIELD -->
+        <section class="panel-page" id="p-shield">
+          <div class="shield-hero" id="shieldHero">
+            <div class="ripple"><i></i><i></i><i></i><span data-icon="shield"></span></div>
+            <div>
+              <h2 id="shieldTitle">Shield is on</h2>
+              <p id="shieldSub">News sites and bad-news headlines are kept away.</p>
+            </div>
+          </div>
+
+          <div class="stat-row">
+            <div class="stat"><b id="stSites">0</b><span>news sites stopped today</span></div>
+            <div class="stat"><b id="stHead">0</b><span>headlines hidden today</span></div>
+            <div class="stat"><b id="stAds">0</b><span>ads &amp; trackers blocked</span></div>
+          </div>
+          <div class="week" id="weekChart"></div>
+          <div class="mode-now" id="modeNow"></div>
+
+          <div id="pauseBox">
+            <button class="hold-btn" id="pauseHold" data-hold="4000">
+              <span class="hold-fill"></span><span class="hold-label">Hold to pause for 15 minutes</span>
+            </button>
+            <p class="hint">Calm Lock: switching protection down takes a deliberate 4-second hold, so a moment of curiosity doesn't undo your peace.</p>
+          </div>
+          <button class="btn primary" id="resumeBtn" hidden>Turn the shield back on</button>
+
+          <h3>Hide topics everywhere</h3>
+          <p class="hint">Filters headlines, links, videos and posts on every site — YouTube, Reddit, search results, social feeds.</p>
+          <div id="topicList"></div>
+
+          <h3>When something is filtered</h3>
+          <div class="seg seg3" id="modeSeg">
+            <button data-mode="swap">Swap for something calm</button>
+            <button data-mode="hide">Remove it</button>
+            <button data-mode="blur">Blur it</button>
+          </div>
+          <p class="hint" style="margin-top:8px">Calm swaps replace a hidden post with a link to one of these instead:</p>
+          <div class="chip-input" id="calmInput"><input placeholder="Add something you enjoy, e.g. pixel art"></div>
+
+          <label class="switch-row"><span><b>Comment calm</b><small>Hide comment sections on YouTube and comment-heavy sites</small></span><input type="checkbox" id="ccToggle"><i></i></label>
+          <div class="switch-row static"><span><b>Doomscroll guard</b><small>A gentle nudge after this much non-stop scrolling</small></span>
+            <select id="guardSel"><option value="0">Off</option><option value="10">10 min</option><option value="15">15 min</option><option value="20">20 min</option><option value="30">30 min</option><option value="45">45 min</option></select></div>
+
+          <h3>Modes</h3>
+          <p class="hint">Switch on by themselves at the times you set. While a mode is on, its settings replace the ones above.</p>
+          <div id="modeList"></div>
+
+          <h3>Your day</h3>
+          <div id="dayBox"></div>
+
+          <h3>Your own words to hide</h3>
+          <div class="chip-input" id="kwInput"><input placeholder="Add a word or phrase, press Enter"></div>
+
+          <h3>Always fine (exceptions)</h3>
+          <p class="hint">Phrases that should never trigger the filter — games, films, hobbies.</p>
+          <div class="chip-input" id="exInput"><input placeholder="e.g. star wars"></div>
+
+          <h3>Extra sites to block</h3>
+          <div class="chip-input" id="blockInput"><input placeholder="e.g. example.com or site.com/section"></div>
+
+          <h3>Allowed sites</h3>
+          <p class="hint">Sites the shield leaves completely alone. Adding one needs a hold.</p>
+          <div class="chip-input locked" id="allowInput"><input placeholder="e.g. bbc.co.uk/sport"></div>
+
+          <button class="btn primary" id="openToday" style="margin:4px 0 14px">See everything blocked today</button>
+          <h3>Guardian</h3>
+          <div class="guard-hero"><span data-icon="shield"></span><div><b id="gTitle">Guardian is watching</b><small id="gInfo"></small></div></div>
+          <label class="switch-row"><span><b>Dangerous site warnings</b><small>Known scam and malware sites get a red warning</small></span><input type="checkbox" data-guard="threats"><i></i></label>
+          <label class="switch-row"><span><b>Lookalike detection</b><small>Catches fakes like paypa1.com or amazon-security.com</small></span><input type="checkbox" data-guard="lookalike"><i></i></label>
+          <label class="switch-row"><span><b>Fake page detection</b><small>Warns you when a page copies a real company (British Gas, Fasthosts, your bank…) to steal your login or card details</small></span><input type="checkbox" data-guard="impersonation"><i></i></label>
+          <label class="switch-row"><span><b>Brand-new site warning</b><small>Warns you before typing a password or card details into a site that's less than a month old</small></span><input type="checkbox" data-guard="newSite"><i></i></label>
+          <div class="switch-row static" id="trustRow"><span><b>Sites you trust</b><small id="trustInfo">None yet</small></span><button class="btn ghost" id="trustClear" style="width:auto;margin:0;padding:7px 12px">Forget</button></div>
+          <label class="switch-row"><span><b>Download guard</b><small>Asks before downloads you didn't click, and before risky files (.exe, .msi, .apk…)</small></span><input type="checkbox" data-guard="downloads"><i></i></label>
+          <label class="switch-row"><span><b>Scam pop-up killer</b><small>Stops fake "your computer is infected" pages and lets you leave</small></span><input type="checkbox" data-guard="scam"><i></i></label>
+
+          <h3>Privacy</h3>
+          <label class="switch-row"><span><b>Clean tracking links</b><small id="linksInfo">Removes tracking codes like utm_ and fbclid from links you open or copy</small></span><input type="checkbox" data-priv="cleanLinks"><i></i></label>
+          <label class="switch-row"><span><b>HTTPS-only</b><small>Always uses the secure version of sites, and warns you before opening one that has none</small></span><input type="checkbox" data-priv="httpsOnly"><i></i></label>
+          <div class="switch-row static"><span><b>Private DNS</b><small id="dnsInfo">Hides which sites you visit from your Wi-Fi and internet provider</small></span>
+            <select id="dnsSel"><option value="cloudflare">Cloudflare</option><option value="quad9">Quad9</option><option value="adguard">AdGuard</option><option value="off">Off</option></select></div>
+          <label class="switch-row"><span><b>Breached password check</b><small>Warns you if a password you use has turned up in a data leak. Your password never leaves your computer.</small></span><input type="checkbox" data-guard="breach"><i></i></label>
+
+          <h3>Ad blocker</h3>
+          <label class="switch-row"><span><b>Block ads &amp; trackers</b><small id="adInfo">Faster, cleaner pages</small></span><input type="checkbox" id="adToggle"><i></i></label>
+          <label class="switch-row"><span><b>Hide empty ad spaces</b><small>Tidies the gaps where ads used to be</small></span><input type="checkbox" id="adCosmetic"><i></i></label>
+          <label class="switch-row"><span><b>Skip YouTube ads</b><small>Fast-forwards and skips video ads, hides promoted videos</small></span><input type="checkbox" id="ytAds"><i></i></label>
+          <button class="btn ghost" id="gRefresh" style="margin-top:10px">Update protection lists now</button>
+          <p class="hint small" id="listInfo"></p>
+        </section>
+
+        <!-- DOWNLOADS -->
+        <section class="panel-page" id="p-downloads" hidden>
+          <div class="panel-head"><h2>Downloads</h2><button class="btn ghost" id="openDlFolder">Open folder</button></div>
+          <div id="dlList"><p class="empty">Nothing downloaded yet.</p></div>
+        </section>
+
+        <!-- BOOKMARKS -->
+        <section class="panel-page" id="p-bookmarks" hidden>
+          <div class="panel-head"><h2>Bookmarks</h2><span><button class="btn ghost" id="openManager">Manage</button> <button class="btn ghost" id="openHistory">History</button></span></div>
+          <div id="bmList"></div>
+        </section>
+
+        <!-- SETTINGS -->
+        <section class="panel-page" id="p-settings" hidden>
+          <h2>Settings</h2>
+          <label class="field"><span>Your name (for the new tab greeting)</span><input id="setName" maxlength="30"></label>
+          <label class="field"><span>Search engine</span>
+            <select id="setEngine">
+              <option value="duckduckgo">DuckDuckGo</option>
+              <option value="google">Google</option>
+              <option value="bing">Bing</option>
+              <option value="brave">Brave Search</option>
+              <option value="ecosia">Ecosia</option>
+            </select>
+          </label>
+          <div class="field"><span>Accent</span>
+            <div class="swatches" id="swatches">
+              <button data-accent="violet" title="Violet"></button>
+              <button data-accent="ocean" title="Ocean"></button>
+              <button data-accent="aurora" title="Aurora"></button>
+              <button data-accent="ember" title="Ember"></button>
+              <button data-accent="mono" title="Mono"></button>
+            </div>
+          </div>
+          <label class="switch-row"><span><b>Bookmarks bar</b><small>Ctrl+Shift+B</small></span><input type="checkbox" id="setBmBar"><i></i></label>
+          <label class="switch-row"><span><b>Reopen my tabs on start</b><small>Pick up where you left off</small></span><input type="checkbox" id="setRestore"><i></i></label>
+          <label class="switch-row"><span><b>Good news on the new tab</b><small>Uplifting stories, science and wonder — still filtered by your shield</small></span><input type="checkbox" id="setGoodNews"><i></i></label>
+          <label class="switch-row"><span><b>Offer to translate</b><small>For pages that aren't in English</small></span><input type="checkbox" id="setTranslate"><i></i></label>
+          <h3>Folio</h3>
+          <p class="hint">“Clip to Folio” (right-click a selection, image or page) saves a note into this folder for Folio to pick up.</p>
+          <div class="folio-row"><span id="folioPath"></span><button class="btn ghost" id="folioPick">Change…</button><button class="btn ghost" id="folioOpen">Open</button></div>
+          <h3>Weekly calm report</h3>
+          <p class="hint">Opens by itself every Sunday.</p>
+          <button class="btn ghost" id="openReport">See this week’s report</button>
+          <h3>Privacy</h3>
+          <div class="btn-row">
+            <button class="btn ghost" data-clear="history">Clear history</button>
+            <button class="btn ghost" data-clear="cache">Clear cache</button>
+            <button class="btn ghost danger" data-clear="cookies,cache">Clear cookies &amp; site data</button>
+          </div>
+          <h3>Keyboard</h3>
+          <div class="keys">
+            <span><kbd>Ctrl</kbd><kbd>K</kbd> Command palette</span>
+            <span><kbd>Ctrl</kbd><kbd>T</kbd> New tab</span>
+            <span><kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>T</kbd> Reopen tab</span>
+            <span><kbd>Ctrl</kbd><kbd>L</kbd> Address bar</span>
+            <span><kbd>Ctrl</kbd><kbd>F</kbd> Find</span>
+            <span><kbd>Ctrl</kbd><kbd>D</kbd> Bookmark</span>
+            <span><kbd>Ctrl</kbd><kbd>H</kbd> History</span>
+            <span><kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>F</kbd> Zen mode</span>
+            <span><kbd>Ctrl</kbd><kbd>1-9</kbd> Jump to tab</span>
+            <span><kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>N</kbd> Incognito</span>
+            <span><kbd>F9</kbd> Reading mode</span>
+            <span><kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>G</kbd> Group tab</span>
+            <span><kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>O</kbd> Bookmarks</span>
+            <span><kbd>F11</kbd> Full screen</span>
+          </div>
+          <p class="hint about">Stillwater 1.9 · A Bedroom Code Studios project</p>
+        </section>
+      </aside>
+    </div>
+
+    <!-- Menu -->
+    <div id="menu" class="pop" hidden>
+      <button data-cmd="newTab">New tab<kbd>Ctrl+T</kbd></button>
+      <button data-cmd="newWindow">New window<kbd>Ctrl+N</kbd></button>
+      <button data-cmd="incognitoWindow">New incognito window<kbd>Ctrl+Shift+N</kbd></button>
+      <button data-cmd="reopenTab">Reopen closed tab<kbd>Ctrl+Shift+T</kbd></button>
+      <hr>
+      <button data-cmd="history">History<kbd>Ctrl+H</kbd></button>
+      <button data-cmd="downloads">Downloads<kbd>Ctrl+J</kbd></button>
+      <button data-cmd="bookmarksPanel">Bookmarks</button>
+      <button data-cmd="bookmarkManager">Bookmark manager<kbd>Ctrl+Shift+O</kbd></button>
+      <button data-cmd="shieldPanel">News Shield</button>
+      <hr>
+      <div class="zoom-row"><span>Zoom</span><button data-cmd="zoomOut">−</button><b id="zoomVal">100%</b><button data-cmd="zoomIn">+</button><button data-cmd="fullscreen" data-icon="expand" title="Full screen"></button></div>
+      <hr>
+      <button data-cmd="find">Find in page<kbd>Ctrl+F</kbd></button>
+      <button data-cmd="reader">Reading mode<kbd>F9</kbd></button>
+      <button data-cmd="translate">Translate to English</button>
+      <button data-cmd="clipPage">Clip page to Folio</button>
+      <button data-cmd="today">Blocked today</button>
+      <button data-cmd="extensions">Extensions</button>
+      <button data-cmd="report">Weekly calm report</button>
+      <button data-cmd="groupTab">Group this tab<kbd>Ctrl+Shift+G</kbd></button>
+      <button data-cmd="print">Print<kbd>Ctrl+P</kbd></button>
+      <button data-cmd="zenMode">Zen mode<kbd>Ctrl+Shift+F</kbd></button>
+      <button data-cmd="devtools">Developer tools<kbd>F12</kbd></button>
+      <hr>
+      <button data-cmd="settings">Settings</button>
+    </div>
+
+    <!-- floating popovers -->
+    <div id="tabMenu" class="pop floating ctx" hidden></div>
+    <div id="groupMenu" class="pop floating ctx gmenu" hidden></div>
+    <div id="bmPop" class="pop floating bmpop" hidden></div>
+    <div id="folderPop" class="pop floating fpop" hidden></div>
+
+    <!-- Command palette -->
+    <div id="palette" hidden>
+      <div class="palette-box">
+        <input id="paletteInput" placeholder="Jump to a tab, bookmark, or command…" spellcheck="false">
+        <div id="paletteList"></div>
+      </div>
+    </div>
+
+    <!-- Hold-to-confirm modal (used for allowing sites etc.) -->
+    <div id="confirm" hidden>
+      <div class="confirm-box">
+        <h3 id="confirmTitle">Are you sure?</h3>
+        <p id="confirmText"></p>
+        <button class="hold-btn" id="confirmHold" data-hold="4000"><span class="hold-fill"></span><span class="hold-label">Hold to confirm</span></button>
+        <button class="btn ghost" id="confirmCancel">Never mind</button>
+      </div>
+    </div>
+
+    <div id="dlConfirm" hidden></div>
+    <div id="permAsk" hidden></div>
+    <div id="zenExit" hidden>Zen mode · <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>F</kbd> to exit</div>
+    <div id="toast"></div>
+  </div>
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

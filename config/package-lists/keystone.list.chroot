@@ -94,3 +94,16 @@ pavucontrol
 firefox-esr
 pcmanfm
 mousepad
+nodejs
+npm
+libnss3
+libgbm1
+libasound2t64
+libxss1
+libxtst6
+libsecret-1-0
+libnotify4
+libnotify-bin
+libatk-bridge2.0-0t64
+libcups2t64
+libxkbcommon0

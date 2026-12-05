@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Bookmarks</title>
+  <link rel="stylesheet" href="page.css">
+  <style>
+    .wrap { max-width: 1060px; margin: 0 auto; padding: 44px 24px 80px; }
+    header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; flex-wrap: wrap; }
+    h1 { font-size: 30px; font-weight: 300; margin: 0; flex: 1; letter-spacing: -.02em; }
+    .search { position: relative; width: 300px; max-width: 100%; }
+    .search input, .field { width: 100%; height: 40px; border-radius: 12px; padding: 0 14px; font: inherit; color: var(--tx); background: rgba(20,18,33,.75); border: 1px solid var(--line); outline: 0; }
+    .search input { padding-left: 40px; border-radius: 20px; }
+    .search input:focus, .field:focus { border-color: var(--a1); }
+    .search svg { position: absolute; left: 14px; top: 11px; width: 18px; height: 18px; color: var(--tx3); }
+    .layout { display: grid; grid-template-columns: 240px 1fr; gap: 18px; align-items: start; }
+    .side { padding: 10px; position: sticky; top: 20px; }
+    .folder { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-radius: 10px; color: var(--tx2); cursor: pointer; user-select: none; }
+    .folder:hover { background: rgba(255,255,255,.05); color: var(--tx); }
+    .folder.on { background: rgba(139,92,246,.18); color: var(--tx); }
+    .folder.drop { box-shadow: inset 0 0 0 2px var(--a1); }
+    .folder .n { margin-left: auto; font-size: 12px; color: var(--tx3); }
+    .folder svg { width: 17px; height: 17px; flex: none; }
+    .side hr { border: 0; border-top: 1px solid var(--line); margin: 8px 4px; }
+    .newf { color: var(--a1); }
+    .main { padding: 8px; min-height: 300px; }
+    .crumb { display: flex; align-items: center; gap: 8px; padding: 8px 10px 12px; }
+    .crumb h2 { margin: 0; font-size: 18px; font-weight: 600; flex: 1; }
+    .crumb button { font-size: 12.5px; color: var(--tx3); padding: 6px 10px; border-radius: 8px; }
+    .crumb button:hover { color: var(--tx); background: rgba(255,255,255,.06); }
+    .bm { display: flex; align-items: center; gap: 12px; padding: 9px 10px; border-radius: 12px; }
+    .bm:hover { background: rgba(255,255,255,.05); }
+    .bm.dragging { opacity: .4; }
+    .bm.over { box-shadow: inset 0 2px 0 var(--a1); }
+    .ic { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; font-weight: 700; color: #fff; flex: none; }
+    .meta { flex: 1; min-width: 0; }
+    .meta a { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .meta small { display: block; color: var(--tx3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .tag { font-size: 11px; color: var(--tx3); padding: 3px 8px; border-radius: 6px; background: rgba(255,255,255,.06); flex: none; }
+    .acts { display: flex; gap: 2px; opacity: 0; transition: opacity .15s; }
+    .bm:hover .acts, .bm.editing .acts { opacity: 1; }
+    .acts button { width: 32px; height: 32px; border-radius: 8px; color: var(--tx3); display: grid; place-items: center; }
+    .acts button:hover { background: rgba(255,255,255,.08); color: var(--tx); }
+    .acts svg { width: 16px; height: 16px; }
+    .edit { display: grid; grid-template-columns: 1fr 1fr 170px auto; gap: 8px; width: 100%; }
+    .edit select { appearance: none; }
+    .empty { text-align: center; color: var(--tx3); padding: 70px 0; }
+    .mob-folders { display: none; }
+    html.mobile .acts { opacity: 1; }
+    @media (max-width: 760px) {
+      .layout { grid-template-columns: 1fr; }
+      .side { display: none; }
+      .mob-folders { display: flex; gap: 6px; overflow-x: auto; padding: 0 2px 12px; }
+      .mob-folders button { flex: none; padding: 8px 14px; border-radius: 18px; background: rgba(255,255,255,.06); border: 1px solid var(--line); color: var(--tx2); font-size: 13px; }
+      .mob-folders button.on { background: var(--grad); color: #fff; border-color: transparent; }
+      .edit { grid-template-columns: 1fr; }
+      .tag { display: none; }
+      .wrap { padding: 28px 14px 80px; }
+    }
+  </style>
+</head>
+<body>
+  <div class="sky"><div class="blob b1"></div><div class="blob b2"></div></div>
+  <div class="wrap">
+    <header>
+      <h1>Bookmarks</h1>
+      <div class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+        <input id="q" placeholder="Search bookmarks">
+      </div>
+      <button class="btn primary" id="addBtn">+ Add bookmark</button>
+    </header>
+    <div class="mob-folders" id="mobFolders"></div>
+    <div class="layout">
+      <nav class="side card" id="side"></nav>
+      <section class="main card">
+        <div class="crumb"><h2 id="folderTitle">All bookmarks</h2><span id="folderActs"></span></div>
+        <div id="list"></div>
+      </section>
+    </div>
+  </div>
+  <script src="bookmarks.js"></script>
+</body>
+</html>

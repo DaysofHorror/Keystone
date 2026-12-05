@@ -13,6 +13,7 @@ PICOM_SYSTEM = "/etc/xdg/picom.conf"
 
 DEFAULT_DOCK_APPS = [
     "firefox-esr.desktop",
+    "stillwater.desktop",
     "pcmanfm.desktop",
     "keystone-terminal.desktop",
     "org.xfce.mousepad.desktop",
@@ -28,6 +29,7 @@ DEFAULTS = {
     "quote": True,
     "clock24": True,
     "dock_size": 44,
+    "dock_autohide": True,
     "dock_apps": ",".join(DEFAULT_DOCK_APPS),
     "effects": True,
     "shadows": True,

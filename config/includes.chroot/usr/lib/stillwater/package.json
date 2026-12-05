@@ -1,0 +1,43 @@
+{
+  "name": "stillwater-browser",
+  "productName": "Stillwater",
+  "version": "1.9.0",
+  "description": "A calm, news-free web browser by Bedroom Code Studios",
+  "main": "main.js",
+  "author": "Bedroom Code Studios",
+  "license": "UNLICENSED",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "^37.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "uk.co.bedroomcodestudios.stillwater",
+    "productName": "Stillwater",
+    "files": [
+      "main.js",
+      "src/**",
+      "ui/**",
+      "pages/**",
+      "build/icon.png",
+      "assets/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "shortcutName": "Stillwater"
+    }
+  },
+  "dependencies": {
+    "electron-chrome-extensions": "^4.9.0",
+    "electron-chrome-web-store": "^0.13.0"
+  }
+}

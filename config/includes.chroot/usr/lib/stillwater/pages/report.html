@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Your calm week</title>
+  <link rel="stylesheet" href="page.css">
+  <style>
+    .wrap { max-width: 760px; margin: 0 auto; padding: 56px 22px 80px; }
+    .kicker { font-size: 12px; text-transform: uppercase; letter-spacing: .12em; color: var(--tx3); margin-bottom: 8px; animation: rise .7s var(--ease) both; }
+    h1 { font-size: clamp(30px, 6vw, 46px); font-weight: 250; letter-spacing: -.03em; margin: 0 0 10px; line-height: 1.1; animation: rise .7s .05s var(--ease) both; }
+    h1 b { font-weight: 600; background: var(--grad); -webkit-background-clip: text; color: transparent; }
+    .lead { color: var(--tx2); font-size: 16px; margin: 0 0 30px; animation: rise .7s .1s var(--ease) both; }
+    .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+    .tile { padding: 16px; animation: rise .7s var(--ease) both; }
+    .tile b { display: block; font-size: 26px; font-weight: 650; background: var(--grad); -webkit-background-clip: text; color: transparent; font-variant-numeric: tabular-nums; }
+    .tile span { font-size: 12px; color: var(--tx3); }
+    .tile i { display: block; font-style: normal; font-size: 11.5px; margin-top: 6px; color: var(--tx2); }
+    .card { padding: 20px; margin-bottom: 14px; animation: rise .7s .2s var(--ease) both; }
+    .card h3 { margin: 0 0 14px; font-size: 12px; text-transform: uppercase; letter-spacing: .1em; color: var(--tx3); font-weight: 600; }
+    .chart { display: flex; align-items: flex-end; gap: 10px; height: 150px; }
+    .col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
+    .col .bar { width: 100%; border-radius: 8px 8px 3px 3px; background: var(--grad); opacity: .75; min-height: 4px; transition: height 1s var(--ease); }
+    .col.best .bar { opacity: 1; box-shadow: 0 0 18px color-mix(in srgb, var(--a1) 60%, transparent); }
+    .col small { font-size: 11px; color: var(--tx3); }
+    .col em { font-style: normal; font-size: 11px; color: var(--tx2); font-variant-numeric: tabular-nums; }
+    .site { display: grid; grid-template-columns: 1fr 70px; gap: 4px 10px; padding: 6px 0; font-size: 14px; }
+    .site .t { text-align: right; color: var(--tx3); font-variant-numeric: tabular-nums; }
+    .site .b { grid-column: 1 / -1; height: 6px; border-radius: 3px; background: rgba(255,255,255,.06); overflow: hidden; }
+    .site .b i { display: block; height: 100%; background: var(--grad); border-radius: 3px; }
+    .best-card { display: flex; gap: 16px; align-items: center; }
+    .best-card .orb { width: 54px; height: 54px; border-radius: 50%; background: var(--grad); flex: none; box-shadow: 0 0 30px color-mix(in srgb, var(--a1) 50%, transparent); }
+    .best-card p { margin: 0; color: var(--tx2); }
+    .best-card b { color: var(--tx); }
+    .foot { text-align: center; color: var(--tx3); font-size: 12.5px; margin-top: 28px; }
+    @media (max-width: 640px) { .tiles { grid-template-columns: 1fr 1fr; } .chart { gap: 5px; } }
+  </style>
+</head>
+<body>
+  <div class="sky"><div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div></div>
+  <div class="grain"></div>
+  <div class="wrap" id="wrap">
+    <div class="kicker" id="range">Your week</div>
+    <h1 id="title">Your calm week</h1>
+    <p class="lead" id="lead"></p>
+    <div class="tiles" id="tiles"></div>
+    <div class="card best-card" id="best"></div>
+    <div class="card"><h3>Time online each day</h3><div class="chart" id="chart"></div></div>
+    <div class="card"><h3>Where your time went</h3><div id="sites"></div></div>
+    <p class="foot">Stillwater makes this report every Sunday. It stays on your device.</p>
+  </div>
+  <script src="report.js"></script>
+</body>
+</html>

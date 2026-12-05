@@ -44,7 +44,9 @@ def run(cmd, env=None, check=False):
     e = dict(os.environ)
     e.update(env or {})
     p = subprocess.run(cmd, env=e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    for line in p.stdout.splitlines()[-25:]:
+    lines = [ln for ln in p.stdout.splitlines()
+             if "unsupported font feature" not in ln]  # harmless font-tool chatter
+    for line in lines[-25:]:
         say("  " + line)
     if check and p.returncode != 0:
         raise SystemExit(f"Failed: {' '.join(cmd)}")
@@ -156,6 +158,14 @@ def install_packages(root):
     return missing
 
 
+def setup_stillwater():
+    """Stillwater runs on Electron, which comes from npm rather than Debian."""
+    script = "/usr/lib/stillwater/linux/setup.sh"
+    if os.path.exists(script):
+        say("Setting up Stillwater...")
+        run(["sh", script, "/usr/lib/stillwater"], {})
+
+
 def refresh_caches():
     """Let the launcher and file manager see new apps and icons."""
     for cmd in (["update-desktop-database", "-q", "/usr/share/applications"],
@@ -258,6 +268,7 @@ def apply(source, commit):
         say("Installing Keystone update...")
         copy_files(root)
         install_packages(root)
+        setup_stillwater()
         migrate_login()
         refresh_caches()
         refresh_splash()

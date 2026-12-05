@@ -1,0 +1,21 @@
+[Desktop Entry]
+Type=Application
+Name=Stillwater
+GenericName=Web Browser
+Comment=A calm, news-free web browser
+Exec=stillwater %U
+Icon=stillwater
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=web;browser;internet;news-free;calm;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=Stillwater
+Actions=new-window;incognito;
+
+[Desktop Action new-window]
+Name=New window
+Exec=stillwater
+
+[Desktop Action incognito]
+Name=New incognito window
+Exec=stillwater --incognito

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>History</title>
+  <link rel="stylesheet" href="page.css">
+  <style>
+    .wrap { max-width: 820px; margin: 0 auto; padding: 48px 24px 80px; }
+    header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
+    h1 { font-size: 30px; font-weight: 300; margin: 0; flex: 1; letter-spacing: -.02em; }
+    .search { position: relative; width: 300px; }
+    .search input { width: 100%; height: 40px; border-radius: 20px; padding: 0 16px 0 40px; font: inherit; color: var(--tx); background: rgba(20,18,33,.7); border: 1px solid var(--line); outline: 0; }
+    .search input:focus { border-color: var(--a1); }
+    .search svg { position: absolute; left: 14px; top: 11px; width: 18px; height: 18px; color: var(--tx3); }
+    .day { margin-bottom: 18px; padding: 8px; animation: rise .5s var(--ease) both; }
+    .day h3 { margin: 6px 12px 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--tx3); font-weight: 600; }
+    .item { display: flex; align-items: center; gap: 12px; padding: 8px 12px; border-radius: 10px; }
+    .item:hover { background: rgba(255,255,255,.05); }
+    .item time { color: var(--tx3); font-size: 12px; width: 48px; flex: none; font-variant-numeric: tabular-nums; }
+    .item a { flex: 1; min-width: 0; display: flex; gap: 10px; align-items: baseline; }
+    .item .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }
+    .item .h { color: var(--tx3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .item button { opacity: 0; width: 28px; height: 28px; border-radius: 7px; color: var(--tx3); display: grid; place-items: center; }
+    .item:hover button { opacity: 1; }
+    .item button:hover { background: rgba(255,255,255,.08); color: var(--tx); }
+    .empty { text-align: center; color: var(--tx3); padding: 80px 0; }
+  </style>
+</head>
+<body>
+  <div class="sky"><div class="blob b1"></div><div class="blob b2"></div></div>
+  <div class="wrap">
+    <header>
+      <h1>History</h1>
+      <div class="search">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4 4"/></svg>
+        <input id="q" placeholder="Search history" autofocus>
+      </div>
+      <button class="btn ghost" id="clear">Clear all</button>
+    </header>
+    <div id="list"></div>
+  </div>
+  <script src="history.js"></script>
+</body>
+</html>

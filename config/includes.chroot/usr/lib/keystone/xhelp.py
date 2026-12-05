@@ -18,7 +18,7 @@ class XState:
                  "_NET_WM_NAME", "UTF8_STRING", "_NET_WM_STATE",
                  "_NET_WM_STATE_SKIP_TASKBAR", "_NET_WM_STATE_HIDDEN", "WM_STATE",
                  "WM_CHANGE_STATE", "_NET_CLOSE_WINDOW", "_NET_WM_ICON",
-                 "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL"]
+                 "_NET_WM_STRUT", "_NET_WM_STRUT_PARTIAL", "_NET_WM_STATE_FULLSCREEN"]
         self.A = {n: self.d.intern_atom(n) for n in names}
         self.icon_cache = {}
 
@@ -29,6 +29,18 @@ class XState:
             return p.value if p else None
         except error.XError:
             return None
+
+    def active_fullscreen(self):
+        """True if the window in use is full screen (e.g. a video)."""
+        wid = self.active_id()
+        if not wid:
+            return False
+        try:
+            w = self.d.create_resource_object("window", wid)
+            p = w.get_full_property(self.A["_NET_WM_STATE"], Xatom.ATOM)
+            return bool(p) and self.A["_NET_WM_STATE_FULLSCREEN"] in p.value
+        except error.XError:
+            return False
 
     def active_id(self):
         v = self.prop(self.root, "_NET_ACTIVE_WINDOW", Xatom.WINDOW)

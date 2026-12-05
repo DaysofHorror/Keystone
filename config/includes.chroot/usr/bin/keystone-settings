@@ -300,6 +300,11 @@ class DockPage(Page):
             seg.pack_start(b, False, False, 0)
         c = card()
         c.add(setting_row("Icon size", "How big the dock icons are", seg))
+        c.add(setting_row("Hide the dock automatically",
+                          "It slides away until you move the pointer to the bottom of the "
+                          "screen, so windows can use the whole screen",
+                          switch(data.get("dock_autohide", True),
+                                 lambda v: cfg.save(dock_autohide=v))))
         self.add(c)
 
         self.heading("Apps in the dock")
