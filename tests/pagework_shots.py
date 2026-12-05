@@ -124,6 +124,11 @@ def run():
         for i, f in enumerate((s1, s2, s3)):
             GLib.timeout_add(1500 + i * 1500, lambda f=f: safe(f))
 
+    def watchdog():
+        errors.append("Timed out")
+        application.quit()
+        return False
+    GLib.timeout_add_seconds(60, watchdog)
     application.connect("activate", started)
     application.run([sys.argv[0]])
     if errors:

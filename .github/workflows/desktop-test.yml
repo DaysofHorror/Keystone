@@ -28,11 +28,6 @@ jobs:
         run: |
           mkdir -p desktop
           cp -r config/includes.chroot/usr/. /usr/
-          python3 - <<'PY'
-          import runpy, sys
-          sys.argv = ["t"]
-          PY
-          cd /usr/lib/pagework && cd - >/dev/null
           xvfb-run -a -s "-screen 0 1366x768x24" dbus-run-session -- python3 tests/pagework_shots.py desktop
           pdftoppm -png -r 50 -f 1 -l 2 desktop/sample.pdf desktop/pdf-page
       - name: Snapping and Store

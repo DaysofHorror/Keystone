@@ -57,14 +57,16 @@ class Editor(Gtk.TextView):
         self.set_pixels_below_lines(0)
         self.get_style_context().add_class("page")
 
+        self.zoom_tag = None
         # styles first (lowest priority), so direct formatting wins
         for name, st in STYLES.items():
             self.table.add(self.make_style_tag(name, st))
         for a in ("left", "center", "right", "justify"):
             self.tag("align:" + a)
         self.tag("pagebreak")
-        self.zoom_tag = Gtk.TextTag(name="zoom")
-        self.table.add(self.zoom_tag)
+        zt = Gtk.TextTag(name="zoom")
+        self.table.add(zt)
+        self.zoom_tag = zt
 
         self.buf.connect("insert-text", self.before_insert)
         self.buf.connect_after("insert-text", self.after_insert)
@@ -137,7 +139,8 @@ class Editor(Gtk.TextView):
             t.set_property("pixels-below-lines", 6)
         self.table.add(t)
         self.apply_geometry(t)
-        self.zoom_tag.set_priority(self.table.get_size() - 1)
+        if self.zoom_tag is not None:
+            self.zoom_tag.set_priority(self.table.get_size() - 1)
         return t
 
     def apply_geometry(self, t):
