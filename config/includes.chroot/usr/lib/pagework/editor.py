@@ -58,6 +58,7 @@ class Editor(Gtk.TextView):
         self.get_style_context().add_class("page")
 
         self.zoom_tag = None
+        self.base_left = 0
         # styles first (lowest priority), so direct formatting wins
         for name, st in STYLES.items():
             self.table.add(self.make_style_tag(name, st))
@@ -158,7 +159,7 @@ class Editor(Gtk.TextView):
                 left += 7 * PX_PER_MM
             size = st.get("size", DEFAULT_SIZE)
             extra = (float(sp) - 1.0) * size * PX_PER_PT
-            t.set_property("left-margin", int(left * z))
+            t.set_property("left-margin", int(self.base_left + left * z))
             t.set_property("pixels-above-lines", int(st.get("before", 0) * PX_PER_PT * z))
             t.set_property("pixels-below-lines", int((st.get("after", 8) * PX_PER_PT + extra) * z))
             t.set_property("pixels-inside-wrap", int(extra * z))
@@ -192,7 +193,11 @@ class Editor(Gtk.TextView):
         pw, _ph = self.page_px()
         t, r, b, l = self.margins_px()
         x = self.page_x()
-        self.set_left_margin(int(x + l))
+        base = int(x + l)
+        self.set_left_margin(base)
+        if base != self.base_left:
+            self.base_left = base
+            self.table.foreach(lambda t: self.apply_geometry(t))
         right = int(self.get_allocated_width() - x - pw + r)
         self.set_right_margin(max(int(r), right))
         self.set_top_margin(int(GAP + t))
@@ -201,10 +206,11 @@ class Editor(Gtk.TextView):
     def do_draw_layer(self, layer, cr):
         if layer != Gtk.TextViewLayer.BELOW_TEXT:
             return
-        vis = self.get_visible_rect()
+        # GTK's origin here is the text start (inside the margins); move it to the
+        # buffer's top-left so everything below is in buffer coordinates
+        cr.translate(-self.get_left_margin(), -self.get_top_margin())
         x1, y1, x2, y2 = cr.clip_extents()
-        # GTK gives us buffer coordinates here; work out the offset either way
-        off = 0 if abs(y1 - vis.y) < abs(y1) or vis.y == 0 else vis.y
+        off = 0
         pw, ph = self.page_px()
         t, r, b, l = self.margins_px()
         px = self.page_x()

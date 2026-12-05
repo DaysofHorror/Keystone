@@ -111,8 +111,12 @@ def run():
             ed.redo()
             win.set_zoom(0.8)
             shot(win, "2-zoomed-out")
+            win.set_zoom(1.0)
+            b.place_cursor(b.get_end_iter())
+            ed.scroll_to_mark(b.get_insert(), 0.0, True, 0, 1.0)
 
         def s3():
+            shot(win, "3-scrolled")
             m = win.editor.to_model()
             docio.save(m, os.path.join(OUT, "sample.docx"))
             back = docio.load(os.path.join(OUT, "sample.docx"))
